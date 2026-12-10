@@ -1,0 +1,631 @@
+//! RescueSwarm GCS UI backend. A thin gRPC client of rs_core:
+//!  * a connection manager keeps one channel alive (auto-reconnect) and pushes telemetry, events and mission
+//!    state to the webview as Tauri events;
+//!  * commands are async with a hard per-RPC deadline, so the UI thread is never blocked and a dead core can
+//!    never freeze the window. Results come back as typed acks; outcomes arrive later as events.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{watch, RwLock};
+use tonic::transport::{Channel, Endpoint};
+use tonic::Request;
+
+pub mod pb {
+    tonic::include_proto!("rs.v1");
+}
+
+use pb::dev_service_client::DevServiceClient;
+use pb::event_service_client::EventServiceClient;
+use pb::fleet_service_client::FleetServiceClient;
+use pb::mission_service_client::MissionServiceClient;
+use pb::route_service_client::RouteServiceClient;
+use pb::target_service_client::TargetServiceClient;
+use pb::vehicle_service_client::VehicleServiceClient;
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct Core {
+    addr: RwLock<String>,
+    channel: RwLock<Option<Channel>>,
+    actor: String,
+    reconnect: watch::Sender<u64>,
+}
+
+type CoreState<'a> = State<'a, Arc<Core>>;
+
+impl Core {
+    async fn channel(&self) -> Result<Channel, String> {
+        self.channel
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| "not connected to rs_core".to_string())
+    }
+
+    fn request<T>(&self, msg: T, corr: &str) -> Request<T> {
+        let mut r = Request::new(msg);
+        r.set_timeout(RPC_TIMEOUT);
+        let md = r.metadata_mut();
+        if let Ok(v) = self.actor.parse() {
+            md.insert("x-rs-actor", v);
+        }
+        if let Ok(v) = corr.parse() {
+            md.insert("x-rs-correlation-id", v);
+        }
+        r
+    }
+}
+
+fn new_corr() -> String {
+    format!("ui-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+}
+
+fn status_err(s: tonic::Status) -> String {
+    format!("{:?}: {}", s.code(), s.message())
+}
+
+fn error_json(e: &pb::ErrorInfo) -> Value {
+    let code = pb::ErrorCode::try_from(e.code)
+        .map(|c| c.as_str_name().trim_start_matches("EC_").to_string())
+        .unwrap_or_else(|_| e.code.to_string());
+    json!({ "code": code, "message": e.message, "context": e.context })
+}
+
+fn ack_json(ack: pb::CommandAck, corr: &str) -> Value {
+    json!({
+        "accepted": ack.accepted,
+        "command_id": ack.command_id,
+        "correlation_id": if ack.correlation_id.is_empty() { corr.to_string() } else { ack.correlation_id },
+        "sub_command_ids": ack.sub_command_ids,
+        "error": ack.error.as_ref().map(error_json),
+    })
+}
+
+fn vref(v: &str) -> Option<pb::VehicleRef> {
+    Some(pb::VehicleRef { vehicle: v.to_string() })
+}
+
+// ------------------------------------------------------------------------------------------ connection
+async fn connection_manager(app: AppHandle, core: Arc<Core>) {
+    let mut rx = core.reconnect.subscribe();
+    loop {
+        let addr = core.addr.read().await.clone();
+        let _ = app.emit("connection", json!({ "state": "connecting", "addr": addr }));
+        let ep = match Endpoint::from_shared(format!("http://{addr}")) {
+            Ok(ep) => ep.connect_timeout(Duration::from_secs(2)).tcp_nodelay(true),
+            Err(e) => {
+                let _ = app.emit("connection", json!({ "state": "error", "addr": addr, "error": e.to_string() }));
+                let _ = rx.changed().await;
+                continue;
+            }
+        };
+        match ep.connect().await {
+            Ok(ch) => {
+                *core.channel.write().await = Some(ch.clone());
+                let _ = app.emit("connection", json!({ "state": "connected", "addr": addr }));
+                tokio::select! {
+                    r = stream_telemetry(&app, ch.clone()) => log::warn!("telemetry stream ended: {r:?}"),
+                    r = stream_events(&app, ch.clone()) => log::warn!("event stream ended: {r:?}"),
+                    r = poll_mission(&app, ch.clone()) => log::warn!("mission poll ended: {r:?}"),
+                    r = poll_board(&app, ch.clone()) => log::warn!("board poll ended: {r:?}"),
+                    _ = rx.changed() => {}
+                }
+                *core.channel.write().await = None;
+                let _ = app.emit("connection", json!({ "state": "disconnected", "addr": addr }));
+            }
+            Err(e) => {
+                let _ = app.emit("connection", json!({ "state": "disconnected", "addr": addr, "error": e.to_string() }));
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = rx.changed() => {}
+        }
+    }
+}
+
+async fn stream_telemetry(app: &AppHandle, ch: Channel) -> Result<(), String> {
+    let mut c = FleetServiceClient::new(ch);
+    let mut s = c
+        .stream_telemetry(pb::TelemetryFilter { vehicles: vec![], rate_hz: 4.0 })
+        .await
+        .map_err(status_err)?
+        .into_inner();
+    while let Some(b) = s.message().await.map_err(status_err)? {
+        let _ = app.emit("telemetry", &b);
+    }
+    Ok(())
+}
+
+async fn stream_events(app: &AppHandle, ch: Channel) -> Result<(), String> {
+    let mut c = EventServiceClient::new(ch);
+    let f = pb::EventFilter { replay_last: 300, types: vec![], vehicle: String::new(), min_severity: 0 };
+    let mut s = c.subscribe(f).await.map_err(status_err)?.into_inner();
+    while let Some(e) = s.message().await.map_err(status_err)? {
+        let _ = app.emit("rs-event", &e);
+    }
+    Ok(())
+}
+
+async fn poll_mission(app: &AppHandle, ch: Channel) -> Result<(), String> {
+    let mut c = MissionServiceClient::new(ch.clone());
+    let mut dev = DevServiceClient::new(ch);
+    // Probe once whether the dev service is exposed (profile-gated on the core).
+    let mut probe = Request::new(pb::Empty {});
+    probe.set_timeout(RPC_TIMEOUT);
+    let dev_available = dev.dump_state(probe).await.is_ok();
+    loop {
+        let mut r = Request::new(pb::Empty {});
+        r.set_timeout(RPC_TIMEOUT);
+        let s = c.get_state(r).await.map_err(status_err)?.into_inner();
+        let _ = app.emit(
+            "mission",
+            json!({ "state": s.state, "profile": s.profile, "uptime_s": s.uptime_s, "dev": dev_available }),
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Targets, delivery tasks, rs_air module status, the fleet list (runtime adds/removes) and routes at 1 Hz.
+async fn poll_board(app: &AppHandle, ch: Channel) -> Result<(), String> {
+    let mut t = TargetServiceClient::new(ch.clone());
+    let mut f = FleetServiceClient::new(ch.clone());
+    let mut rt = RouteServiceClient::new(ch);
+    loop {
+        let mut r = Request::new(pb::Empty {});
+        r.set_timeout(RPC_TIMEOUT);
+        let b = t.get_board(r).await.map_err(status_err)?.into_inner();
+        let _ = app.emit("board", &b);
+        let mut r = Request::new(pb::Empty {});
+        r.set_timeout(RPC_TIMEOUT);
+        let l = f.list_vehicles(r).await.map_err(status_err)?.into_inner();
+        let _ = app.emit("fleet", &l.vehicles);
+        let mut r = Request::new(pb::Empty {});
+        r.set_timeout(RPC_TIMEOUT);
+        let routes = rt.list_routes(r).await.map_err(status_err)?.into_inner();
+        let _ = app.emit("routes", &routes.routes);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+// ------------------------------------------------------------------------------------------ commands
+fn need<T>(o: Option<T>, what: &str) -> Result<T, String> {
+    o.ok_or_else(|| format!("{what} is required"))
+}
+
+#[derive(Deserialize)]
+struct VehicleCmd {
+    kind: String,
+    vehicle: String,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    force: bool,
+    alt_m: Option<f32>,
+    mode: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    #[serde(default)]
+    bypass: bool,
+    channel: Option<u32>,
+    pwm: Option<u32>,
+    name: Option<String>,
+    value: Option<f64>,
+}
+
+#[tauri::command]
+async fn vehicle_command(core: CoreState<'_>, cmd: VehicleCmd) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let v = vref(&cmd.vehicle);
+    let ack = match cmd.kind.as_str() {
+        "arm" => c.arm(core.request(pb::ArmRequest { vehicle: v, force: cmd.force, confirmed: cmd.confirmed }, &corr)).await,
+        "disarm" => c.disarm(core.request(pb::ArmRequest { vehicle: v, force: cmd.force, confirmed: cmd.confirmed }, &corr)).await,
+        "mode" => {
+            let mode = need(cmd.mode, "mode")?;
+            c.set_mode(core.request(pb::SetModeRequest { vehicle: v, mode, confirmed: cmd.confirmed }, &corr)).await
+        }
+        "takeoff" => {
+            let alt_m = need(cmd.alt_m, "alt_m")?;
+            c.takeoff(core.request(pb::TakeoffRequest { vehicle: v, alt_m, confirmed: cmd.confirmed }, &corr)).await
+        }
+        "goto" => {
+            let target = pb::GeoPoint {
+                lat_deg: need(cmd.lat, "lat")?,
+                lon_deg: need(cmd.lon, "lon")?,
+                alt_m: need(cmd.alt_m, "alt_m")?,
+                frame: pb::AltFrame::AltRelHome as i32,
+            };
+            c.goto_position(core.request(
+                pb::GotoRequest { vehicle: v, target: Some(target), bypass_checks: cmd.bypass, confirmed: cmd.confirmed },
+                &corr,
+            ))
+            .await
+        }
+        "hold" => c.hold(core.request(pb::SimpleVehicleRequest { vehicle: v, confirmed: cmd.confirmed }, &corr)).await,
+        "rtl" => c.return_to_launch(core.request(pb::SimpleVehicleRequest { vehicle: v, confirmed: cmd.confirmed }, &corr)).await,
+        "land" => c.land(core.request(pb::SimpleVehicleRequest { vehicle: v, confirmed: cmd.confirmed }, &corr)).await,
+        "servo" => {
+            let req = pb::ServoRequest {
+                vehicle: v,
+                channel: need(cmd.channel, "channel")?,
+                pwm: need(cmd.pwm, "pwm")?,
+                confirmed: cmd.confirmed,
+            };
+            c.set_servo(core.request(req, &corr)).await
+        }
+        "set_param" => {
+            let req = pb::SetParamRequest {
+                vehicle: v,
+                name: need(cmd.name, "name")?,
+                value: need(cmd.value, "value")?,
+                confirmed: cmd.confirmed,
+            };
+            c.set_param(core.request(req, &corr)).await
+        }
+        other => return Err(format!("unknown vehicle command '{other}'")),
+    }
+    .map_err(status_err)?
+    .into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn get_param(core: CoreState<'_>, vehicle: String, name: String) -> Result<Value, String> {
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let mut r = core.request(pb::ParamRequest { vehicle: vref(&vehicle), name }, "");
+    r.set_timeout(Duration::from_secs(12)); // waits for the vehicle (core retries for ~6 s)
+    let p = c.get_param(r).await.map_err(status_err)?.into_inner();
+    Ok(json!({ "ok": p.ok, "name": p.name, "value": p.value, "error": p.error.as_ref().map(error_json) }))
+}
+
+#[tauri::command]
+async fn mission_command(core: CoreState<'_>, kind: String) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = MissionServiceClient::new(core.channel().await?);
+    let ack = match kind.as_str() {
+        "abort_hold" => c.abort(core.request(pb::AbortRequest { kind: pb::AbortKind::HoldAll as i32 }, &corr)).await,
+        "abort_land" => c.abort(core.request(pb::AbortRequest { kind: pb::AbortKind::LandAll as i32 }, &corr)).await,
+        "recall" => c.recall_all(core.request(pb::Empty {}, &corr)).await,
+        other => return Err(format!("unknown mission command '{other}'")),
+    }
+    .map_err(status_err)?
+    .into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[derive(Deserialize)]
+struct DevCmd {
+    kind: String,
+    #[serde(default)]
+    vehicle: String,
+    failsafe: Option<String>,
+    duration_s: Option<f32>,
+    loss_pct: Option<f32>,
+    delay_ms: Option<u32>,
+    jitter_ms: Option<u32>,
+    #[serde(default)]
+    blackout: bool,
+    direction: Option<String>,
+    level: Option<String>,
+    module: Option<String>,
+}
+
+#[tauri::command]
+async fn dev_command(core: CoreState<'_>, cmd: DevCmd) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = DevServiceClient::new(core.channel().await?);
+    let ack = match cmd.kind.as_str() {
+        "failsafe" => {
+            let name = cmd.failsafe.unwrap_or_default().to_uppercase();
+            let kind = pb::FailsafeKind::from_str_name(&name).ok_or_else(|| format!("unknown failsafe '{name}'"))?;
+            let req = pb::FailsafeInjection { vehicle: vref(&cmd.vehicle), kind: kind as i32, duration_s: cmd.duration_s.unwrap_or(30.0) };
+            c.inject_failsafe(core.request(req, &corr)).await
+        }
+        "clear_failsafes" => c.clear_failsafes(core.request(pb::VehicleRef { vehicle: cmd.vehicle.clone() }, &corr)).await,
+        "fault" => {
+            let dir = cmd.direction.unwrap_or_else(|| "BOTH".into()).to_uppercase();
+            let direction = pb::FaultDirection::from_str_name(&dir).ok_or_else(|| format!("unknown direction '{dir}'"))?;
+            let req = pb::FaultSpec {
+                vehicle: vref(if cmd.vehicle.is_empty() { "all" } else { &cmd.vehicle }),
+                transport: "ip".into(),
+                loss_pct: cmd.loss_pct.unwrap_or(0.0),
+                delay_ms: cmd.delay_ms.unwrap_or(0),
+                jitter_ms: cmd.jitter_ms.unwrap_or(0),
+                blackout: cmd.blackout,
+                direction: direction as i32,
+                duration_s: cmd.duration_s.unwrap_or(30.0),
+            };
+            c.inject_fault(core.request(req, &corr)).await
+        }
+        "clear_faults" => c.clear_faults(core.request(pb::Empty {}, &corr)).await,
+        "log_level" => {
+            let req = pb::LogLevelRequest { module: cmd.module.unwrap_or_default(), level: cmd.level.unwrap_or_else(|| "info".into()) };
+            c.set_log_level(core.request(req, &corr)).await.map_err(status_err)?;
+            return Ok(json!({ "accepted": true, "correlation_id": corr }));
+        }
+        other => return Err(format!("unknown dev command '{other}'")),
+    }
+    .map_err(status_err)?
+    .into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn dump_state(core: CoreState<'_>) -> Result<String, String> {
+    let mut c = DevServiceClient::new(core.channel().await?);
+    let d = c.dump_state(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner();
+    Ok(d.json)
+}
+
+#[tauri::command]
+async fn list_vehicles(core: CoreState<'_>) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let l = c.list_vehicles(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner();
+    serde_json::to_value(l.vehicles).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct KitSlotIn {
+    slot: u32,
+    servo_channel: u32,
+}
+
+#[derive(Deserialize)]
+struct AddVehicleIn {
+    callsign: String,
+    sysid: u32,
+    role: String,
+    udp_port: u32,
+    #[serde(default)]
+    udp_remote: String,
+    band_m: f32,
+    #[serde(default)]
+    kits: Vec<KitSlotIn>,
+}
+
+/// Add a drone to the running core. Values are validated by the core (typed error in the ack).
+#[tauri::command]
+async fn add_vehicle(core: CoreState<'_>, req: AddVehicleIn) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::AddVehicleRequest {
+        callsign: req.callsign,
+        sysid: req.sysid,
+        role: req.role,
+        udp_port: req.udp_port,
+        udp_remote: req.udp_remote,
+        band_m: req.band_m,
+        kits: req
+            .kits
+            .into_iter()
+            .map(|k| pb::KitSlot { slot: k.slot, servo_channel: k.servo_channel, release_pwm: 0, locked_pwm: 0 })
+            .collect(),
+    };
+    let ack = c.add_vehicle(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn remove_vehicle(core: CoreState<'_>, vehicle: String, force: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::RemoveVehicleRequest { vehicle: vref(&vehicle), force };
+    let ack = c.remove_vehicle(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+/// Connection diagnostics for one drone: the core's JSON (link, adapter, rs_air module, hints).
+#[tauri::command]
+async fn diagnostics(core: CoreState<'_>, vehicle: String) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let d = c
+        .get_diagnostics(core.request(pb::DiagnosticsRequest { vehicle: vref(&vehicle) }, ""))
+        .await
+        .map_err(status_err)?
+        .into_inner();
+    if !d.ok {
+        return Ok(json!({ "ok": false, "error": d.error.as_ref().map(error_json) }));
+    }
+    let data: Value = serde_json::from_str(&d.json).map_err(|e| format!("bad diagnostics from core: {e}"))?;
+    Ok(json!({ "ok": true, "data": data }))
+}
+
+#[tauri::command]
+async fn discovered(core: CoreState<'_>) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let l = c.list_discovered(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner();
+    serde_json::to_value(l.systems).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_fleet(core: CoreState<'_>) -> Result<String, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    Ok(c.export_fleet(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner().yaml)
+}
+
+#[derive(Deserialize)]
+struct GotoGroupIn {
+    vehicles: String,
+    lat: f64,
+    lon: f64,
+    #[serde(default)]
+    alt_m: f32,
+    #[serde(default)]
+    spacing_m: f32,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+/// Several drones to one point, spread on a circle (alt 0 = each at its band).
+#[tauri::command]
+async fn goto_group(core: CoreState<'_>, req: GotoGroupIn) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let target = pb::GeoPoint { lat_deg: req.lat, lon_deg: req.lon, alt_m: req.alt_m, frame: pb::AltFrame::AltRelHome as i32 };
+    let msg = pb::GotoGroupRequest {
+        vehicles: req.vehicles,
+        target: Some(target),
+        spacing_m: req.spacing_m,
+        bypass_checks: false,
+        confirmed: req.confirmed,
+    };
+    let ack = c.goto_group(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[derive(Deserialize)]
+struct RouteCmd {
+    kind: String,
+    route_id: u32,
+}
+
+/// Route controls: "pause", "resume", "cancel". Routes are started by rs_planning or rsctl, not from the UI.
+#[tauri::command]
+async fn route_command(core: CoreState<'_>, cmd: RouteCmd) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = RouteServiceClient::new(core.channel().await?);
+    let msg = pb::RouteRef { route_id: cmd.route_id };
+    let ack = match cmd.kind.as_str() {
+        "pause" => c.pause_route(core.request(msg, &corr)).await,
+        "resume" => c.resume_route(core.request(msg, &corr)).await,
+        "cancel" => c.cancel_route(core.request(msg, &corr)).await,
+        other => return Err(format!("unknown route command '{other}'")),
+    }
+    .map_err(status_err)?
+    .into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[derive(Deserialize)]
+struct TargetCmd {
+    kind: String,
+    #[serde(default)]
+    vehicle: String,
+    #[serde(default)]
+    target_id: u32,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    #[serde(default)]
+    drop_alt_m: f32,
+    #[serde(default)]
+    task_id: u32,
+    #[serde(default)]
+    on: bool,
+}
+
+/// Delivery commands: "dispatch", "abort" (a task) and "auto" (automatic dispatch by rs_mission).
+#[tauri::command]
+async fn target_command(core: CoreState<'_>, cmd: TargetCmd) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = TargetServiceClient::new(core.channel().await?);
+    match cmd.kind.as_str() {
+        "dispatch" => {
+            let msg = pb::DispatchRequest {
+                vehicle: cmd.vehicle,
+                target_id: cmd.target_id,
+                lat_deg: need(cmd.lat, "lat")?,
+                lon_deg: need(cmd.lon, "lon")?,
+                drop_alt_m: cmd.drop_alt_m,
+                expiry_s: 0,
+            };
+            let r = c.dispatch_delivery(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+            let mut v = ack_json(r.ack.unwrap_or_default(), &corr);
+            v["task_id"] = json!(r.task_id);
+            Ok(v)
+        }
+        "abort" => {
+            let ack = c
+                .abort_delivery(core.request(pb::AbortDeliveryRequest { task_id: cmd.task_id }, &corr))
+                .await
+                .map_err(status_err)?
+                .into_inner();
+            Ok(ack_json(ack, &corr))
+        }
+        "auto" => {
+            let ack = c
+                .set_auto_dispatch(core.request(pb::AutoDispatchRequest { on: cmd.on }, &corr))
+                .await
+                .map_err(status_err)?
+                .into_inner();
+            Ok(ack_json(ack, &corr))
+        }
+        other => Err(format!("unknown target command '{other}'")),
+    }
+}
+
+#[tauri::command]
+async fn set_core_addr(core: CoreState<'_>, addr: String) -> Result<(), String> {
+    if addr.trim().is_empty() {
+        return Err("address is empty".into());
+    }
+    *core.addr.write().await = addr.trim().to_string();
+    core.reconnect.send_modify(|n| *n += 1);
+    Ok(())
+}
+
+/// Frontend diagnostics (uncaught errors, periodic status) go to the backend's stderr, so a field laptop's
+/// terminal or journal shows what the webview is doing without opening devtools.
+#[tauri::command]
+fn ui_log(level: String, msg: String) {
+    eprintln!("[ui:{level}] {msg}");
+}
+
+/// Called by the webview once its event listeners are registered. The connection manager may already have
+/// emitted "connected" and replayed events before then (or before a webview reload), so restart the
+/// connection: the webview then sees the full connecting -> connected sequence and a fresh event replay.
+#[tauri::command]
+fn ui_ready(core: CoreState<'_>) {
+    core.reconnect.send_modify(|n| *n += 1);
+}
+
+#[tauri::command]
+async fn core_addr(core: CoreState<'_>) -> Result<String, String> {
+    Ok(core.addr.read().await.clone())
+}
+
+pub fn run() {
+    let addr = std::env::var("RS_CORE_ADDR").unwrap_or_else(|_| "127.0.0.1:50051".to_string());
+    let user = std::env::var("USER").unwrap_or_else(|_| "operator".to_string());
+    let (tx, _rx) = watch::channel(0u64);
+    let core = Arc::new(Core {
+        addr: RwLock::new(addr),
+        channel: RwLock::new(None),
+        actor: format!("ui:{user}"),
+        reconnect: tx,
+    });
+    tauri::Builder::default()
+        .manage(core)
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let core = app.state::<Arc<Core>>().inner().clone();
+            tauri::async_runtime::spawn(connection_manager(handle, core));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            vehicle_command,
+            get_param,
+            mission_command,
+            dev_command,
+            dump_state,
+            list_vehicles,
+            add_vehicle,
+            remove_vehicle,
+            diagnostics,
+            discovered,
+            export_fleet,
+            goto_group,
+            target_command,
+            route_command,
+            set_core_addr,
+            core_addr,
+            ui_log,
+            ui_ready
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running RescueSwarm GCS UI");
+}

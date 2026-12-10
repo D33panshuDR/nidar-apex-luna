@@ -1,0 +1,43 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+// Developer service: disabled unless the profile enables it (dev, sitl). Every call is audited.
+enum FailsafeKind {
+  FAILSAFE_KIND_UNSPECIFIED = 0;
+  BATTERY_LOW = 1;
+  BATTERY_CRITICAL = 2;
+  GEOFENCE_BREACH = 3;
+  GPS_LOSS = 4;
+}
+message FailsafeInjection { VehicleRef vehicle = 1; FailsafeKind kind = 2; float duration_s = 3; }
+
+enum FaultDirection { BOTH = 0; UPLINK_ONLY = 1; DOWNLINK_ONLY = 2; }  // uplink = GCS -> vehicle
+message FaultSpec {
+  VehicleRef vehicle = 1;      // or "all"
+  string transport = 2;        // "ip" (P1), "lora" (phase PL), "all"
+  float loss_pct = 3;
+  uint32 delay_ms = 4;
+  uint32 jitter_ms = 5;
+  bool blackout = 6;
+  FaultDirection direction = 7;
+  float duration_s = 8;        // mandatory expiry, max 600 s
+}
+message CommandLongRequest {
+  VehicleRef vehicle = 1;
+  uint32 command = 2;          // MAV_CMD number
+  repeated float params = 3;   // up to 7
+  bool expect_ack = 4;
+}
+message LogLevelRequest { string module = 1; string level = 2; }  // module "" = default
+message StateDump { string json = 1; }
+
+service DevService {
+  rpc InjectFailsafe(FailsafeInjection) returns (CommandAck);
+  rpc ClearFailsafes(VehicleRef) returns (CommandAck);   // also resets the monotonic safety level (dev only)
+  rpc InjectFault(FaultSpec) returns (CommandAck);
+  rpc ClearFaults(Empty) returns (CommandAck);
+  rpc SendCommandLong(CommandLongRequest) returns (CommandAck);
+  rpc SetLogLevel(LogLevelRequest) returns (Empty);
+  rpc DumpState(Empty) returns (StateDump);
+}

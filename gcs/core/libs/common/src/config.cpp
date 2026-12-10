@@ -1,0 +1,277 @@
+#include "rs/common/config.hpp"
+
+#include <set>
+
+#include <fmt/format.h>
+#include <yaml-cpp/yaml.h>
+
+namespace rs {
+
+const VehicleConfig* FleetConfig::find(std::string_view key) const {
+  for (const auto& v : vehicles) {
+    if (v.callsign == key || std::to_string(v.id.sysid) == key) return &v;
+  }
+  return nullptr;
+}
+
+const VehicleConfig* FleetConfig::find(VehicleId id) const {
+  for (const auto& v : vehicles) {
+    if (v.id == id) return &v;
+  }
+  return nullptr;
+}
+
+geo::LatLon FleetConfig::pad_cell_position(int row, int col) const {
+  return geo::offset(pad_center, (col - 1) * pad_cell_m, (1 - row) * pad_cell_m);
+}
+
+namespace {
+
+// Collects every validation error with its YAML path.
+class Reader {
+ public:
+  explicit Reader(std::string file) : file_(std::move(file)) {}
+
+  template <class T>
+  void req(const YAML::Node& n, const std::string& key, T& out, const std::string& path) {
+    if (!n || !n[key]) {
+      err(path + "." + key, "missing required key");
+      return;
+    }
+    get(n[key], out, path + "." + key);
+  }
+
+  template <class T>
+  void opt(const YAML::Node& n, const std::string& key, T& out, const std::string& path) {
+    if (n && n[key]) get(n[key], out, path + "." + key);
+  }
+
+  template <class T>
+  void get(const YAML::Node& n, T& out, const std::string& path) {
+    try {
+      out = n.as<T>();
+    } catch (const YAML::Exception& e) {
+      err(path, fmt::format("wrong type ({})", e.msg));
+    }
+  }
+
+  void latlon(const YAML::Node& n, geo::LatLon& out, const std::string& path) {
+    req(n, "lat", out.lat_deg, path);
+    req(n, "lon", out.lon_deg, path);
+    if (out.lat_deg < -90 || out.lat_deg > 90) err(path + ".lat", "out of range");
+    if (out.lon_deg < -180 || out.lon_deg > 180) err(path + ".lon", "out of range");
+  }
+
+  void err(const std::string& path, const std::string& msg) { errors.push_back(fmt::format("{}: {}: {}", file_, path, msg)); }
+
+  std::vector<std::string> errors;
+
+ private:
+  std::string file_;
+};
+
+std::optional<YAML::Node> load_yaml(const std::filesystem::path& p, std::vector<std::string>& errors) {
+  try {
+    return YAML::LoadFile(p.string());
+  } catch (const YAML::BadFile&) {
+    errors.push_back(fmt::format("{}: cannot open file", p.string()));
+  } catch (const YAML::Exception& e) {
+    errors.push_back(fmt::format("{}: parse error: {}", p.string(), e.what()));
+  }
+  return std::nullopt;
+}
+
+void read_fleet(const YAML::Node& root, FleetConfig& f, Reader& r) {
+  r.latlon(root["mission_origin"], f.origin, "mission_origin");
+  r.opt(root["mission_origin"], "alt_amsl_m", f.origin_alt_amsl_m, "mission_origin");
+  int gcs_sysid = 255;
+  int gcs_compid = 190;
+  r.opt(root["gcs"], "sysid", gcs_sysid, "gcs");
+  r.opt(root["gcs"], "compid", gcs_compid, "gcs");
+  if (gcs_sysid < 1 || gcs_sysid > 255) r.err("gcs.sysid", "must be 1..255");
+  f.gcs_sysid = static_cast<uint8_t>(gcs_sysid);
+  f.gcs_compid = static_cast<uint8_t>(gcs_compid);
+  r.latlon(root["pad"]["center"], f.pad_center, "pad.center");
+  r.opt(root["pad"], "cell_m", f.pad_cell_m, "pad");
+  if (f.pad_cell_m <= 0) r.err("pad.cell_m", "must be > 0");
+
+  const YAML::Node vs = root["vehicles"];
+  if (!vs || !vs.IsSequence() || vs.size() == 0) {
+    r.err("vehicles", "must be a non-empty list");
+    return;
+  }
+  std::set<int> sysids;
+  std::set<std::string> callsigns;
+  std::set<int> ports;
+  std::set<std::pair<int, int>> cells;
+  for (size_t i = 0; i < vs.size(); ++i) {
+    const std::string p = fmt::format("vehicles[{}]", i);
+    const YAML::Node v = vs[i];
+    VehicleConfig vc;
+    int sysid = 0;
+    int port = 0;
+    std::string role;
+    r.req(v, "callsign", vc.callsign, p);
+    r.req(v, "sysid", sysid, p);
+    r.req(v, "role", role, p);
+    r.req(v, "udp_port", port, p);
+    r.req(v, "band_m", vc.band_m, p);
+    r.opt(v, "udp_remote", vc.udp_remote, p);
+    if (sysid < 1 || sysid > 250) r.err(p + ".sysid", "must be 1..250");
+    if (sysid == gcs_sysid) r.err(p + ".sysid", "collides with the GCS sysid");
+    if (!sysids.insert(sysid).second) r.err(p + ".sysid", fmt::format("duplicate sysid {}", sysid));
+    if (!vc.callsign.empty() && !callsigns.insert(vc.callsign).second) {
+      r.err(p + ".callsign", fmt::format("duplicate callsign {}", vc.callsign));
+    }
+    if (port < 1024 || port > 65535) r.err(p + ".udp_port", "must be 1024..65535");
+    if (!ports.insert(port).second) r.err(p + ".udp_port", fmt::format("duplicate port {}", port));
+    auto parsed_role = parse_role(role);
+    if (!parsed_role) r.err(p + ".role", fmt::format("unknown role '{}' (scout|delivery)", role));
+    if (vc.band_m <= 2 || vc.band_m > 120) r.err(p + ".band_m", "must be in (2, 120] m");
+    vc.id = VehicleId{static_cast<uint8_t>(sysid)};
+    vc.role = parsed_role.value_or(VehicleRole::kDelivery);
+    vc.udp_port = static_cast<uint16_t>(port);
+    if (v["pad_cell"] && v["pad_cell"].IsSequence() && v["pad_cell"].size() == 2) {
+      r.get(v["pad_cell"][0], vc.pad_row, p + ".pad_cell[0]");
+      r.get(v["pad_cell"][1], vc.pad_col, p + ".pad_cell[1]");
+      if (vc.pad_row < 0 || vc.pad_row > 2 || vc.pad_col < 0 || vc.pad_col > 2) r.err(p + ".pad_cell", "must be in 0..2");
+      if (!cells.insert({vc.pad_row, vc.pad_col}).second) r.err(p + ".pad_cell", "cell used twice");
+    } else {
+      r.err(p + ".pad_cell", "must be [row, col]");
+    }
+    if (const YAML::Node kits = v["kits"]) {
+      std::set<int> slots;
+      for (size_t k = 0; k < kits.size(); ++k) {
+        const std::string kp = fmt::format("{}.kits[{}]", p, k);
+        int slot = -1;
+        int ch = 0;
+        int rel = 1900;
+        int lock = 1100;
+        r.req(kits[k], "slot", slot, kp);
+        r.req(kits[k], "servo_channel", ch, kp);
+        r.opt(kits[k], "release_pwm", rel, kp);
+        r.opt(kits[k], "locked_pwm", lock, kp);
+        if (!slots.insert(slot).second) r.err(kp + ".slot", "duplicate slot");
+        if (ch < 1 || ch > 16) r.err(kp + ".servo_channel", "must be 1..16");
+        if (rel < 800 || rel > 2200 || lock < 800 || lock > 2200) r.err(kp, "PWM must be 800..2200");
+        vc.kits.push_back({static_cast<uint8_t>(slot), static_cast<uint8_t>(ch), static_cast<uint16_t>(rel),
+                           static_cast<uint16_t>(lock)});
+      }
+    }
+    if (vc.role == VehicleRole::kDelivery && vc.kits.empty()) r.err(p + ".kits", "delivery vehicle needs kit slots");
+    f.vehicles.push_back(std::move(vc));
+  }
+}
+
+void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
+  const YAML::Node c = root["comms"];
+  r.opt(c, "heartbeat_hz", pc.comms.heartbeat_hz, "comms");
+  r.opt(c, "link_down_after_s", pc.comms.link_down_after_s, "comms");
+  r.opt(c, "link_up_after_s", pc.comms.link_up_after_s, "comms");
+  r.opt(c, "recovering_hold_s", pc.comms.recovering_hold_s, "comms");
+  r.opt(c, "degraded_loss_pct", pc.comms.degraded_loss_pct, "comms");
+  r.opt(c, "recover_loss_pct", pc.comms.recover_loss_pct, "comms");
+  r.opt(c, "degraded_rtt_ms", pc.comms.degraded_rtt_ms, "comms");
+  r.opt(c, "loss_window_s", pc.comms.loss_window_s, "comms");
+  r.opt(c, "timesync_period_s", pc.comms.timesync_period_s, "comms");
+  r.opt(c, "queue_ttl_s", pc.comms.queue_ttl_s, "comms");
+  if (pc.comms.heartbeat_hz < 0.5) r.err("comms.heartbeat_hz", "must be >= 0.5 (FS_GCS needs >= 1 Hz in practice)");
+  if (pc.comms.link_down_after_s <= 0) r.err("comms.link_down_after_s", "must be > 0");
+
+  const YAML::Node cm = root["commands"];
+  r.opt(cm, "ack_timeout_ms", pc.commands.ack_timeout_ms, "commands");
+  r.opt(cm, "max_retries", pc.commands.max_retries, "commands");
+  r.opt(cm, "temp_rejected_backoff_ms", pc.commands.temp_rejected_backoff_ms, "commands");
+  r.opt(cm, "mode_verify_ms", pc.commands.mode_verify_ms, "commands");
+  r.opt(cm, "queue_limit", pc.commands.queue_limit, "commands");
+  if (pc.commands.ack_timeout_ms < 50) r.err("commands.ack_timeout_ms", "must be >= 50");
+  if (pc.commands.max_retries < 0 || pc.commands.max_retries > 10) r.err("commands.max_retries", "must be 0..10");
+
+  if (const YAML::Node rates = root["telemetry"]["rates_hz"]) {
+    for (auto it = rates.begin(); it != rates.end(); ++it) {
+      double hz = 0;
+      r.get(it->second, hz, "telemetry.rates_hz." + it->first.as<std::string>());
+      pc.telemetry.rates_hz[it->first.as<std::string>()] = hz;
+    }
+  }
+
+  const YAML::Node h = root["health"];
+  r.opt(h, "max_hdop", pc.health.max_hdop, "health");
+  r.opt(h, "min_sats", pc.health.min_sats, "health");
+  r.opt(h, "min_battery_pct", pc.health.min_battery_pct, "health");
+  r.opt(h, "vehicle_lost_s", pc.health.vehicle_lost_s, "health");
+
+  const YAML::Node fs = root["failsafe"];
+  r.opt(fs, "enabled", pc.failsafe.enabled, "failsafe");
+  r.opt(fs, "eval_hz", pc.failsafe.eval_hz, "failsafe");
+  r.opt(fs, "low_battery_pct", pc.failsafe.low_battery_pct, "failsafe");
+  r.opt(fs, "critical_battery_pct", pc.failsafe.critical_battery_pct, "failsafe");
+  r.opt(fs, "fence_margin_m", pc.failsafe.fence_margin_m, "failsafe");
+  if (pc.failsafe.critical_battery_pct >= pc.failsafe.low_battery_pct) {
+    r.err("failsafe.critical_battery_pct", "must be below low_battery_pct");
+  }
+  if (pc.failsafe.eval_hz <= 0) r.err("failsafe.eval_hz", "must be > 0");
+
+  const YAML::Node d = root["deconfliction"];
+  r.opt(d, "min_horizontal_m", pc.deconfliction.min_horizontal_m, "deconfliction");
+  r.opt(d, "min_vertical_m", pc.deconfliction.min_vertical_m, "deconfliction");
+  r.opt(d, "airborne_alt_m", pc.deconfliction.airborne_alt_m, "deconfliction");
+
+  const YAML::Node g = root["geofence"];
+  r.opt(g, "max_alt_m", pc.geofence.max_alt_m, "geofence");
+  if (g && g["polygon"]) {
+    const YAML::Node poly = g["polygon"];
+    for (size_t i = 0; i < poly.size(); ++i) {
+      geo::LatLon ll;
+      r.latlon(poly[i], ll, fmt::format("geofence.polygon[{}]", i));
+      pc.geofence.polygon.vertices.push_back(ll);
+    }
+    if (poly.size() > 0 && poly.size() < 3) r.err("geofence.polygon", "needs at least 3 vertices");
+  }
+}
+
+void read_profile(const YAML::Node& root, ProfileConfig& p, Reader& r) {
+  r.req(root, "name", p.name, "");
+  r.opt(root, "dev_service", p.dev_service, "");
+  r.opt(root, "interventions_need_confirm", p.interventions_need_confirm, "");
+  r.opt(root, "grpc_listen", p.grpc_listen, "");
+  r.opt(root, "grpc_reflection", p.grpc_reflection, "");
+  r.opt(root, "log_level", p.log_level, "");
+}
+
+}  // namespace
+
+Result<Config> load_config(const std::filesystem::path& dir, std::string_view profile) {
+  Config cfg;
+  cfg.dir = dir;
+  std::vector<std::string> errors;
+
+  const auto fleet_path = dir / "fleet.yaml";
+  const auto policy_path = dir / "policy.yaml";
+  const auto profile_path = dir / "profiles" / (std::string(profile) + ".yaml");
+
+  if (auto y = load_yaml(fleet_path, errors)) {
+    Reader r(fleet_path.filename().string());
+    read_fleet(*y, cfg.fleet, r);
+    errors.insert(errors.end(), r.errors.begin(), r.errors.end());
+  }
+  if (auto y = load_yaml(policy_path, errors)) {
+    Reader r(policy_path.filename().string());
+    read_policy(*y, cfg.policy, r);
+    errors.insert(errors.end(), r.errors.begin(), r.errors.end());
+  }
+  if (auto y = load_yaml(profile_path, errors)) {
+    Reader r("profiles/" + profile_path.filename().string());
+    read_profile(*y, cfg.profile, r);
+    errors.insert(errors.end(), r.errors.begin(), r.errors.end());
+  }
+
+  if (!errors.empty()) {
+    std::string all;
+    for (const auto& e : errors) all += "\n  - " + e;
+    return fail(ErrorCode::kConfig, fmt::format("{} configuration error(s):{}", errors.size(), all));
+  }
+  return cfg;
+}
+
+}  // namespace rs

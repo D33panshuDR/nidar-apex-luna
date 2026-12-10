@@ -1,0 +1,83 @@
+<?xml version="1.0"?>
+<!-- RescueSwarm dialect: ArduPilot messages + RS_* mission messages (docs/protocol.md).
+     RS_* messages never reach the flight controller; they travel GCS <-> companions through the comms pipeline. -->
+<mavlink>
+  <include>ardupilotmega.xml</include>
+  <version>3</version>
+  <dialect>0</dialect>
+  <messages>
+    <message id="52500" name="RS_TARGET_REPORT">
+      <description>Scout to GCS: a geotagged survivor candidate. Idempotent on (scout sysid, report_seq).</description>
+      <field type="uint64_t" name="observed_unix_us" units="us">Observation time (UTC).</field>
+      <field type="int32_t" name="lat" units="degE7">Latitude.</field>
+      <field type="int32_t" name="lon" units="degE7">Longitude.</field>
+      <field type="uint32_t" name="report_seq">Per-scout report sequence number (idempotency key with the sender sysid).</field>
+      <field type="uint16_t" name="sigma_cm" units="cm">1-sigma horizontal uncertainty.</field>
+      <field type="uint8_t" name="confidence" units="%">Detector confidence 0..100.</field>
+      <field type="uint8_t" name="multiplicity">People in this cluster.</field>
+      <field type="uint8_t" name="flags">Bit 0: injected by dev tools.</field>
+      <field type="uint16_t" name="track_id">Scout-local track id; a newer report for the same (sysid, track_id) replaces the older one.</field>
+      <field type="uint8_t" name="n_obs">Frames this track has been seen in (cumulative).</field>
+    </message>
+    <message id="52501" name="RS_TARGET_ACK">
+      <description>GCS to scout: target report accepted/merged/rejected.</description>
+      <field type="uint32_t" name="report_seq">Report sequence being acknowledged.</field>
+      <field type="uint16_t" name="target_id">Target id assigned by the GCS (0 if rejected).</field>
+      <field type="uint8_t" name="target_system">Scout system id.</field>
+      <field type="uint8_t" name="state">0 rejected, 1 reported, 2 confirmed, 3 merged.</field>
+      <field type="uint8_t" name="reason">Reject reason code (0 none).</field>
+    </message>
+    <message id="52502" name="RS_VEHICLE_STATUS_COMPACT">
+      <description>Drone to GCS: compact status that also fits a LoRa slot.</description>
+      <field type="int32_t" name="lat" units="degE7">Latitude.</field>
+      <field type="int32_t" name="lon" units="degE7">Longitude.</field>
+      <field type="int16_t" name="alt_rel_dm" units="dm">Altitude above home.</field>
+      <field type="uint16_t" name="hdop_cm">GPS HDOP x100.</field>
+      <field type="uint8_t" name="custom_mode">ArduCopter mode number.</field>
+      <field type="uint8_t" name="flags">Bit 0 armed, bit 1 EKF ok, bit 2 IP link up, bit 3 LoRa link up.</field>
+      <field type="uint8_t" name="battery_pct" units="%">Battery remaining.</field>
+      <field type="uint8_t" name="gps_fix">GPS fix type.</field>
+      <field type="uint8_t" name="kits">Bitmask of loaded kit slots.</field>
+      <field type="uint8_t" name="task_state">Delivery task state (0 none).</field>
+    </message>
+    <message id="52503" name="RS_GCS_BEACON">
+      <description>GCS to all: GCS application liveness and mission state.</description>
+      <field type="uint32_t" name="gcs_app_epoch">Incremented on every rs_core start.</field>
+      <field type="uint8_t" name="app_ok">1 if the GCS application is making decisions.</field>
+      <field type="uint8_t" name="mission_state">Mission state machine state.</field>
+    </message>
+    <message id="52504" name="RS_DROP_STATUS">
+      <description>Drone to GCS: drop mechanism slot state (for mechanisms with feedback).</description>
+      <field type="uint8_t" name="slot">Kit slot.</field>
+      <field type="uint8_t" name="state">0 idle/loaded, 1 releasing, 2 released, 3 failed, 4 unknown.</field>
+    </message>
+    <message id="52505" name="RS_DELIVERY_TASK">
+      <description>GCS to delivery drone: deliver one kit to a target, or abort the current task. Idempotent on task_id.</description>
+      <field type="uint32_t" name="task_id">GCS-assigned task id (correlation id in all logs).</field>
+      <field type="int32_t" name="lat" units="degE7">Drop point latitude.</field>
+      <field type="int32_t" name="lon" units="degE7">Drop point longitude.</field>
+      <field type="uint16_t" name="target_id">Target this task serves.</field>
+      <field type="uint16_t" name="drop_alt_dm" units="dm">Release altitude above home.</field>
+      <field type="uint16_t" name="cruise_alt_dm" units="dm">Transit altitude above home (the drone's band).</field>
+      <field type="uint16_t" name="expiry_s" units="s">Abort if not released within this many seconds of acceptance (0 = no expiry).</field>
+      <field type="uint8_t" name="target_system">Delivery drone system id.</field>
+      <field type="uint8_t" name="slot">Kit slot to release (255 = drone chooses).</field>
+      <field type="uint8_t" name="action">0 start, 1 abort.</field>
+    </message>
+    <message id="52506" name="RS_DELIVERY_STATUS">
+      <description>Delivery drone to GCS: task phase. Sent on every phase change and at 1 Hz while a task is active.</description>
+      <field type="uint32_t" name="task_id">Task id (0 = no task).</field>
+      <field type="uint8_t" name="phase">0 idle, 1 accepted, 2 takeoff, 3 transit, 4 descend, 5 releasing, 6 released, 7 confirmed, 8 climbing, 9 returning, 10 done, 11 aborted, 12 rejected.</field>
+      <field type="uint8_t" name="kits">Bitmask of loaded kit slots.</field>
+      <field type="uint8_t" name="reason">Abort/reject reason code (0 none).</field>
+    </message>
+    <message id="52507" name="RS_MODULE_STATUS">
+      <description>Companion (rs_air) to GCS, 1 Hz: module health, for the connection-debug panel.</description>
+      <field type="uint32_t" name="uptime_s" units="s">rs_air uptime.</field>
+      <field type="uint16_t" name="version">rs_air version (major*100 + minor).</field>
+      <field type="uint8_t" name="role">1 survey, 2 delivery.</field>
+      <field type="uint8_t" name="health">Bit 0 FC link ok, bit 1 GCS heard, bit 2 detector ok, bit 3 payload ok, bit 4 LoRa ok.</field>
+      <field type="uint8_t" name="state">Module state machine state (role specific).</field>
+    </message>
+  </messages>
+</mavlink>

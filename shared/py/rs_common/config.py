@@ -1,0 +1,218 @@
+"""Configuration models for the Python side (rs_air on the UAV, rs_mission on the GCS).
+
+Files and owners:
+
+* ``config/fleet.yaml``  - shared with rs_core (C++). Python reads the fields it needs and ignores the rest.
+* ``config/policy.yaml`` - shared with rs_core. Python reads only the geofence.
+* ``config/mission.yaml`` - Python only: target fusion, drop authorisation and dispatch policy.
+* ``config/air.yaml``     - Python only: rs_air defaults (camera, survey, delivery, payload).
+
+Every model is frozen; Python-owned files reject unknown keys so a typo fails at load time.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .geo import LatLon
+
+
+class ConfigError(Exception):
+    """A configuration file is missing, unreadable or invalid."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _Lenient(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+# ---------------------------------------------------------------- fleet.yaml (shared with rs_core)
+class GeoPoint(_Lenient):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+    def latlon(self) -> LatLon:
+        return LatLon(self.lat, self.lon)
+
+
+class Origin(GeoPoint):
+    alt_amsl_m: float = 0.0
+
+
+class KitSlot(_Lenient):
+    slot: int = Field(ge=0, le=7)
+    servo_channel: int = Field(ge=1, le=16)
+    release_pwm: int = Field(1900, ge=800, le=2200)
+    locked_pwm: int = Field(1100, ge=800, le=2200)
+
+
+Role = Literal["scout", "delivery"]
+
+
+class FleetVehicle(_Lenient):
+    callsign: str = Field(min_length=1, max_length=16)
+    sysid: int = Field(ge=1, le=254)
+    role: Role
+    udp_port: int = Field(ge=1024, le=65535)
+    band_m: float = Field(gt=0, le=120)
+    pad_cell: tuple[int, int] = (1, 1)
+    kits: tuple[KitSlot, ...] = ()
+
+
+class Fleet(_Lenient):
+    mission_origin: Origin
+    vehicles: tuple[FleetVehicle, ...]
+
+    def by_callsign(self, callsign: str) -> FleetVehicle:
+        """Return the vehicle with this callsign (case-insensitive).
+
+        Raises:
+            ConfigError: no vehicle has that callsign.
+        """
+        for v in self.vehicles:
+            if v.callsign.upper() == callsign.upper():
+                return v
+        raise ConfigError(f"no vehicle {callsign!r} in fleet.yaml")
+
+
+# ---------------------------------------------------------------- policy.yaml (shared): geofence only
+class Geofence(_Lenient):
+    max_alt_m: float = 60.0
+    polygon: tuple[GeoPoint, ...] = Field(min_length=3)
+
+
+class Policy(_Lenient):
+    geofence: Geofence
+
+
+# ---------------------------------------------------------------- mission.yaml (rs_mission)
+class FusionPolicy(_Strict):
+    """Target fusion and confirmation (ported from v1 DropPolicy)."""
+
+    merge_radius_m: float = Field(4.0, gt=0.5, le=15)
+    min_obs: int = Field(3, ge=1, le=20)
+    min_obs_confident: int = Field(2, ge=1, le=20)
+    conf_confident: float = Field(0.65, gt=0, le=1)
+    conf_single: float = Field(0.85, gt=0, le=1)
+    conf_min: float = Field(0.35, ge=0, le=1)
+    max_sigma_m: float = Field(3.0, gt=0.1, le=20)
+    drop_margin_m: float = Field(3.0, ge=0, le=20)
+
+
+class DispatchPolicy(_Strict):
+    auto: bool = False                 # start in manual mode; the operator flips it in the UI
+    offset_m: float = Field(2.5, ge=0, le=10)   # drop this far from the person (towards the pad)
+    drop_alt_m: float = Field(5.0, ge=2, le=30)
+    expiry_s: int = Field(300, ge=0, le=1800)
+    min_battery_pct: float = Field(40.0, ge=0, le=100)
+
+
+class MissionConfig(_Strict):
+    fusion: FusionPolicy = FusionPolicy()
+    dispatch: DispatchPolicy = DispatchPolicy()
+
+
+# ---------------------------------------------------------------- air.yaml (rs_air)
+class CameraConfig(_Strict):
+    width_px: int = Field(1920, ge=320, le=8192)
+    height_px: int = Field(1080, ge=240, le=8192)
+    hfov_deg: float = Field(66.0, gt=10.0, lt=150.0)
+    detect_fps: float = Field(2.0, gt=0.1, le=60.0)
+    # Camera-to-body rotation (deg): camera looks along body +z (down) at zero.
+    mount_roll_deg: float = Field(0.0, ge=-30, le=30)
+    mount_pitch_deg: float = Field(0.0, ge=-30, le=30)
+    mount_yaw_deg: float = Field(0.0, ge=-180, le=180)
+
+    @property
+    def fx(self) -> float:
+        return (self.width_px / 2) / math.tan(math.radians(self.hfov_deg) / 2)
+
+
+class SimTarget(_Strict):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class SurveyConfig(_Strict):
+    detector: Literal["sim", "camera", "none"] = "sim"   # camera = Camera + Detector (stubs until implemented)
+    sim_targets: tuple[SimTarget, ...] = ()
+    sim_seed: int = 0
+    max_off_nadir_deg: float = Field(55.0, gt=5, le=80)
+    min_alt_m: float = Field(5.0, ge=0, le=100)   # do not geotag below this height (takeoff/landing)
+    min_confidence: float = Field(0.3, ge=0, le=1)     # camera: ignore weaker detections
+    max_frame_age_s: float = Field(0.3, gt=0, le=5)    # camera: drop frames older than this (pose has moved on)
+
+
+class DeliveryConfig(_Strict):
+    arrive_tol_m: float = Field(1.5, gt=0.1, le=10)
+    alt_tol_m: float = Field(0.7, gt=0.1, le=5)
+    settle_s: float = Field(2.0, ge=0, le=20)
+    max_speed_mps: float = Field(0.5, gt=0, le=5)
+    release_confirm_s: float = Field(1.0, gt=0, le=10)
+    post_release_s: float = Field(1.0, ge=0, le=10)
+    step_timeout_s: float = Field(120.0, gt=5, le=900)   # takeoff / transit / descend each
+    min_gps_fix: int = Field(3, ge=0, le=6)              # 3 = 3D fix; set 5/6 when RTK is fitted
+    # Hardware seams (docs/how-to/work-on-delivery.md); "stub" = placeholder that fails closed.
+    kit_sensors: Literal["none", "stub"] = "none"        # none = open loop (no presence sensors)
+    release: Literal["servo", "stub"] = "servo"           # servo = FC servo output per slot (fleet.yaml kits)
+    drop_zone_check: Literal["none", "stub"] = "none"    # none = always clear
+
+
+class AirConfig(_Strict):
+    camera: CameraConfig = CameraConfig()
+    survey: SurveyConfig = SurveyConfig()
+    delivery: DeliveryConfig = DeliveryConfig()
+    tick_hz: float = Field(20.0, gt=1, le=100)
+    status_hz: float = Field(1.0, gt=0.1, le=10)
+
+
+# ---------------------------------------------------------------- loaders
+def _read_yaml(path: Path) -> object:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as err:
+        raise ConfigError(f"cannot read {path}: {err}") from err
+    except yaml.YAMLError as err:
+        raise ConfigError(f"{path} is not valid YAML: {err}") from err
+
+
+def _load[M: BaseModel](model: type[M], path: Path, optional: bool = False) -> M:
+    if optional and not path.exists():
+        return model()
+    data = _read_yaml(path)
+    try:
+        return model.model_validate(data or {})
+    except ValidationError as err:
+        raise ConfigError(f"{path}: {err}") from err
+
+
+def load_fleet(config_dir: Path) -> Fleet:
+    """Load ``fleet.yaml``.
+
+    Raises:
+        ConfigError: the file is missing or invalid.
+    """
+    return _load(Fleet, config_dir / "fleet.yaml")
+
+
+def load_policy(config_dir: Path) -> Policy:
+    """Load the parts of ``policy.yaml`` the Python side uses (geofence)."""
+    return _load(Policy, config_dir / "policy.yaml")
+
+
+def load_mission(config_dir: Path) -> MissionConfig:
+    """Load ``mission.yaml``; all defaults if the file does not exist."""
+    return _load(MissionConfig, config_dir / "mission.yaml", optional=True)
+
+
+def load_air(config_dir: Path) -> AirConfig:
+    """Load ``air.yaml``; all defaults if the file does not exist."""
+    return _load(AirConfig, config_dir / "air.yaml", optional=True)

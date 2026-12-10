@@ -1,0 +1,59 @@
+syntax = "proto3";
+package rs.v1;
+
+message Empty {}
+
+// Shared with the C++ rs::ErrorCode enum (values must match, checked by a static_assert in rs_api).
+enum ErrorCode {
+  EC_UNSPECIFIED = 0;
+  EC_TIMEOUT = 1;
+  EC_DENIED = 2;
+  EC_REJECTED_BY_POLICY = 3;
+  EC_OUTSIDE_FENCE = 4;
+  EC_VEHICLE_UNAVAILABLE = 5;
+  EC_LINK_DOWN = 6;
+  EC_INVALID_ARGUMENT = 7;
+  EC_NOT_IMPLEMENTED = 8;
+  EC_SERVICE_UNAVAILABLE = 9;
+  EC_INTERNAL = 10;
+  EC_NO_ROUTE = 11;
+  EC_QUEUE_FULL = 12;
+  EC_CANCELLED = 13;
+  EC_CONFLICT = 14;
+  EC_FAILED = 15;
+  EC_NOT_FOUND = 16;
+  EC_CONFIG = 17;
+}
+
+message ErrorInfo {
+  ErrorCode code = 1;
+  string message = 2;
+  map<string, string> context = 3;
+  string correlation_id = 4;
+}
+
+// Returned immediately by every command RPC. The outcome arrives later as a CommandResult event
+// (EventService) with the same command_id.
+message CommandAck {
+  string command_id = 1;
+  bool accepted = 2;
+  ErrorInfo error = 3;
+  string correlation_id = 4;
+  repeated string sub_command_ids = 5;  // one per vehicle when the request targeted "all"
+}
+
+enum AltFrame {
+  ALT_FRAME_UNSPECIFIED = 0;
+  ALT_REL_HOME = 1;
+  ALT_AMSL = 2;
+}
+
+message GeoPoint {
+  double lat_deg = 1;
+  double lon_deg = 2;
+  float alt_m = 3;
+  AltFrame frame = 4;
+}
+
+// Callsign ("D1"), sysid ("11") or "all" where the RPC allows it.
+message VehicleRef { string vehicle = 1; }

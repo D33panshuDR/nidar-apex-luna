@@ -1,0 +1,6 @@
+# rs_air settings for the SITL end-to-end run (sim/run_e2e.py). One simulated casualty ~50 m NE of the pad.
+survey:
+  detector: sim
+  sim_seed: 7
+  sim_targets:
+    - {lat: -35.362812, lon: 149.165567}

@@ -1,0 +1,128 @@
+:root {
+  --bg: #0f141b; --card: #161d27; --line: #253041; --text: #d9e1ea; --muted: #8796a8;
+  --ok: #3fb950; --warn: #d29922; --bad: #f85149; --info: #58a6ff; --accent: #e5642a;
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif; font-size: 13px; color: var(--text); background: var(--bg);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: 11px; }
+.spacer { flex: 1; }
+
+#topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #121822; height: 52px; }
+.brand { display: flex; align-items: center; gap: 9px; margin-right: 6px; }
+/* The Moonlab logo is dark on transparent: a light chip keeps it readable on the dark header. */
+.team-logo { height: 42px; width: auto; background: #eef1f5; border-radius: 6px; padding: 3px 8px; display: block; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-name { font-weight: 700; font-size: 15px; letter-spacing: .3px; white-space: nowrap; }
+.brand-name span { color: var(--accent); }
+.brand-team { font-size: 11px; color: var(--muted); letter-spacing: .4px; white-space: nowrap; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: transparent; color: var(--text); font: inherit; white-space: nowrap; }
+button.pill { cursor: pointer; }
+.pill.ok { border-color: var(--ok); color: var(--ok); }
+.pill.bad { border-color: var(--bad); color: var(--bad); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+
+.btn { font: inherit; color: var(--text); background: #1f2937; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+.btn:hover { border-color: #3b4a60; background: #243042; }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: #1f6feb; border-color: #1f6feb; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.btn.tiny { padding: 2px 7px; font-size: 11px; }
+.safety { display: flex; gap: 8px; }
+.safety .btn { font-weight: 700; padding: 8px 14px; letter-spacing: .4px; }
+.safety-hold { border-color: var(--warn) !important; color: var(--warn) !important; }
+.safety-rtl { border-color: var(--info) !important; color: var(--info) !important; }
+.safety-land { border-color: var(--bad) !important; color: var(--bad) !important; }
+
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) 430px; gap: 10px; padding: 10px; height: calc(100% - 52px); }
+#left, #right { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 0; }
+.card-title { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 6px; }
+.card-title .muted { font-weight: 400; }
+#map-wrap { flex: 1.25; display: flex; flex-direction: column; }
+#map { flex: 1; width: 100%; background: #0c1117; border-radius: 6px; cursor: crosshair; }
+#fleet-card { flex: 1; display: flex; flex-direction: column; }
+.table-wrap { overflow: auto; flex: 1; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--card); }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: #1b2330; }
+tbody tr.selected { background: #1d2a3d; outline: 1px solid #2f4b74; }
+.tag { padding: 1px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--line); }
+.tag.ok { color: var(--ok); border-color: #2a5c35; }
+.tag.warn { color: var(--warn); border-color: #6b5313; }
+.tag.bad { color: var(--bad); border-color: #7d2a26; }
+.tag.info { color: var(--info); border-color: #24476e; }
+td .btn.tiny { margin-right: 3px; }
+
+#vehicle-panel { flex: 0 1 auto; max-height: 48%; overflow: auto; }
+.sel { color: var(--accent); }
+.kv { display: grid; grid-template-columns: 110px 1fr; gap: 2px 8px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.kv div:nth-child(odd) { color: var(--muted); }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 5px 0; }
+input, select { font: inherit; color: var(--text); background: #0f141b; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
+input[type="number"] { width: 78px; }
+.reasons { color: var(--warn); font-size: 11px; margin-bottom: 6px; }
+
+#events-card { flex: 1; display: flex; flex-direction: column; }
+#events { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 11.5px; }
+#events li { padding: 2px 4px; border-bottom: 1px solid #1c2531; display: grid; grid-template-columns: 62px 128px 34px 1fr; gap: 6px; }
+#events li .t { color: var(--muted); }
+#events li.s2 .ty { color: var(--warn); }
+#events li.s3 .ty, #events li.s4 .ty { color: var(--bad); }
+#events li.s4 { background: #2a1414; }
+#events li .ty { color: var(--info); overflow: hidden; text-overflow: ellipsis; }
+
+#dev-card summary { cursor: pointer; list-style: none; }
+#dev-card[open] { max-height: 46%; overflow: auto; }
+#dev-body h4 { margin: 8px 0 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+#dev-body pre { max-height: 220px; overflow: auto; background: #0c1117; padding: 6px; border-radius: 6px; font-size: 11px; }
+
+#toasts { position: fixed; left: 12px; bottom: 12px; display: flex; flex-direction: column-reverse; gap: 6px; z-index: 20; max-width: 520px; }
+.toast { background: #1b2330; border: 1px solid var(--line); border-left: 4px solid var(--info); border-radius: 6px; padding: 7px 10px; box-shadow: 0 4px 14px #0008; }
+.toast.ok { border-left-color: var(--ok); }
+.toast.bad { border-left-color: var(--bad); }
+.toast.pending { border-left-color: var(--warn); }
+.toast .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+#modal { position: fixed; inset: 0; background: #000a; display: grid; place-items: center; z-index: 30; }
+.modal-box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 360px; max-width: 520px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+svg text { font-family: ui-monospace, monospace; font-size: 11px; fill: var(--text); pointer-events: none; }
+svg .ring { fill: none; stroke: #1e2836; }
+svg .axis { stroke: #253041; }
+svg .home { fill: none; stroke: #5b6b80; }
+svg .trail { fill: none; stroke-width: 1.4; opacity: .55; }
+svg .target { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 3 2; }
+svg .veh { cursor: pointer; pointer-events: all; }
+svg .veh.sel polygon { stroke: #fff; stroke-width: 2; }
+svg .tgt { cursor: pointer; pointer-events: all; }
+svg .tgt circle:first-child { fill: none; stroke-width: 1.5; }
+svg .tgt.sel circle:first-child { stroke-width: 3; }
+svg .drop { stroke: #bc8cff; stroke-width: 2; fill: none; }
+svg .task-line { stroke: #bc8cff; stroke-dasharray: 4 3; opacity: .7; }
+
+#mission-card { flex: 0 1 auto; max-height: 40%; display: flex; flex-direction: column; overflow: auto; }
+#mission-card table td, #mission-card table th { font-size: 12px; }
+.timeline { display: flex; flex-wrap: wrap; gap: 2px 6px; font-size: 11px; color: var(--muted); }
+.timeline span b { color: var(--text); font-weight: 500; }
+.hints { margin: 4px 0 6px 16px; padding: 0; color: var(--warn); font-size: 12px; }
+.hints li { margin: 2px 0; }
+.hints.ok { color: var(--ok); list-style: none; margin-left: 0; }
+.form-grid { display: grid; grid-template-columns: 120px 1fr; gap: 6px 8px; align-items: center; margin-top: 10px; }
+.form-grid .help { grid-column: 2; color: var(--muted); font-size: 11px; margin-top: -4px; }
+.group-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-weight: 400; }
+.sub-h { margin: 10px 0 2px; font-size: 12px; color: var(--muted); font-weight: 600; }
+pre.yaml { max-height: 50vh; overflow: auto; background: #0c1117; padding: 6px; border-radius: 6px; font-size: 11px; }
+.btn:disabled { opacity: .45; cursor: default; }
+
+/* Routes on the map: flown part solid and faint, remaining legs dashed, next waypoint ringed. */
+.route { fill: none; stroke-width: 1.6; }
+.route.done { opacity: .35; }
+.route.todo { stroke-dasharray: 6 4; opacity: .9; }
+.route-next { fill: none; stroke-width: 2; }
+.route-box { display: flex; flex-direction: column; gap: 6px; }

@@ -1,0 +1,97 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+// Survey -> delivery pipeline (core MissionDesk). Raw reports come from scouts (RS_TARGET_REPORT);
+// fused targets are written by rs_mission (UpsertTarget); delivery tasks go to drones as RS_DELIVERY_TASK.
+// Every step is also an Event (TargetReported, TargetUpdated, DeliveryDispatched, DeliveryPhase, ...).
+
+message TargetReport {
+  string scout = 1;
+  uint32 sysid = 2;
+  uint32 track_id = 3;
+  uint32 report_seq = 4;
+  double lat_deg = 5;
+  double lon_deg = 6;
+  float sigma_m = 7;
+  float confidence = 8;
+  uint32 n_obs = 9;
+  uint32 multiplicity = 10;
+  int64 observed_unix_ms = 11;
+  int64 received_unix_ms = 12;
+}
+
+message Target {
+  uint32 id = 1;                // > 0, assigned by rs_mission
+  double lat_deg = 2;
+  double lon_deg = 3;
+  float sigma_m = 4;
+  string status = 5;            // CANDIDATE, CONFIRMED, TASKED, DELIVERED, FAILED, REJECTED
+  uint32 n_obs = 6;
+  float confidence = 7;
+  string note = 8;              // why (not) confirmed
+  uint32 task_id = 9;
+  int64 updated_unix_ms = 10;
+}
+
+message PhaseStamp { string phase = 1; int64 ts_unix_ms = 2; }
+
+message DeliveryTask {
+  uint32 task_id = 1;
+  uint32 target_id = 2;
+  string vehicle = 3;
+  uint32 sysid = 4;
+  double lat_deg = 5;
+  double lon_deg = 6;
+  float drop_alt_m = 7;
+  float cruise_alt_m = 8;
+  uint32 expiry_s = 9;
+  string phase = 10;            // PENDING, ACCEPTED, ..., DONE, ABORTED, REJECTED, UNANSWERED
+  string reason = 11;
+  uint32 kits_mask = 12;
+  string actor = 13;
+  int64 created_unix_ms = 14;
+  int64 updated_unix_ms = 15;
+  bool is_final = 16;
+  repeated PhaseStamp history = 17;
+}
+
+message ModuleStatus {
+  string vehicle = 1;
+  uint32 sysid = 2;
+  string role = 3;              // survey / delivery / unknown
+  uint32 health = 4;            // bits: 1 FC link, 2 GCS heard, 4 detector, 8 payload, 16 LoRa
+  uint32 state = 5;
+  uint32 uptime_s = 6;
+  uint32 version = 7;
+  double age_s = 8;
+}
+
+message Board {
+  repeated Target targets = 1;
+  repeated DeliveryTask tasks = 2;
+  repeated TargetReport reports = 3;   // newest last, at most 200
+  repeated ModuleStatus modules = 4;
+  bool auto_dispatch = 5;
+}
+
+message UpsertTargetRequest { Target target = 1; }
+message DispatchRequest {
+  string vehicle = 1;           // one delivery drone (callsign or sysid)
+  uint32 target_id = 2;         // 0 = ad-hoc drop point
+  double lat_deg = 3;           // drop point
+  double lon_deg = 4;
+  float drop_alt_m = 5;         // 2..30 m, default 5 when 0
+  uint32 expiry_s = 6;          // default 300 when 0
+}
+message DispatchAck { CommandAck ack = 1; uint32 task_id = 2; }
+message AbortDeliveryRequest { uint32 task_id = 1; }
+message AutoDispatchRequest { bool on = 1; }
+
+service TargetService {
+  rpc GetBoard(Empty) returns (Board);
+  rpc UpsertTarget(UpsertTargetRequest) returns (CommandAck);
+  rpc DispatchDelivery(DispatchRequest) returns (DispatchAck);
+  rpc AbortDelivery(AbortDeliveryRequest) returns (CommandAck);
+  rpc SetAutoDispatch(AutoDispatchRequest) returns (CommandAck);
+}

@@ -1,0 +1,115 @@
+// Typed wrappers around the Tauri backend (a gRPC client of rs_core). Nothing here blocks: every call is a
+// promise with a hard deadline enforced in Rust.
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Telemetry {
+  callsign: string; sysid: number; connected: boolean; link_state: string; mode: string; armed: boolean;
+  lat_deg: number; lon_deg: number; alt_rel_m: number; alt_amsl_m: number; heading_deg: number;
+  groundspeed_mps: number; climb_mps: number; battery_v: number; battery_pct: number; gps_fix: number;
+  sats: number; hdop: number; ekf_ok: boolean; health: string; health_reasons: string[];
+  heartbeat_age_ms: number; link_loss_pct: number; rtt_ms: number; last_statustext: string;
+  safety_action: string; home_set: boolean; home_lat_deg: number; home_lon_deg: number; band_m: number;
+  role: string; rx_msgs: number;
+}
+export interface TelemetryBatch { vehicles: Telemetry[]; ts_unix_ms: number }
+export interface RsEvent {
+  seq: number; ts_unix_ms: number; type: string; severity: number; vehicle: string; correlation_id: string;
+  command_id: string; actor: string; message: string; details_json: string;
+}
+export interface ErrorInfo { code: string; message: string; context: Record<string, string> }
+export interface Ack {
+  accepted: boolean; command_id?: string; correlation_id: string; sub_command_ids?: string[]; error?: ErrorInfo | null;
+}
+export interface MissionInfo { state: string; profile: string; uptime_s: number; dev: boolean }
+export interface ConnectionInfo { state: "connecting" | "connected" | "disconnected" | "error"; addr: string; error?: string }
+
+export type VehicleCmdKind = "arm" | "disarm" | "mode" | "takeoff" | "goto" | "hold" | "rtl" | "land" | "servo" | "set_param";
+export interface VehicleCmd {
+  kind: VehicleCmdKind; vehicle: string; confirmed?: boolean; force?: boolean; alt_m?: number; mode?: string;
+  lat?: number; lon?: number; bypass?: boolean; channel?: number; pwm?: number; name?: string; value?: number;
+}
+export type MissionCmdKind = "abort_hold" | "abort_land" | "recall";
+export interface DevCmd {
+  kind: "failsafe" | "clear_failsafes" | "fault" | "clear_faults" | "log_level";
+  vehicle?: string; failsafe?: string; duration_s?: number; loss_pct?: number; delay_ms?: number; jitter_ms?: number;
+  blackout?: boolean; direction?: string; level?: string; module?: string;
+}
+
+export interface VehicleInfo { callsign: string; sysid: number; role: string; band_m: number; kit_slots: number }
+export interface Target {
+  id: number; lat_deg: number; lon_deg: number; sigma_m: number; status: string; n_obs: number; confidence: number;
+  note: string; task_id: number; updated_unix_ms: number;
+}
+export interface PhaseStamp { phase: string; ts_unix_ms: number }
+export interface DeliveryTask {
+  task_id: number; target_id: number; vehicle: string; sysid: number; lat_deg: number; lon_deg: number;
+  drop_alt_m: number; cruise_alt_m: number; expiry_s: number; phase: string; reason: string; kits_mask: number;
+  actor: string; created_unix_ms: number; updated_unix_ms: number; is_final: boolean; history: PhaseStamp[];
+}
+export interface TargetReport {
+  scout: string; sysid: number; track_id: number; report_seq: number; lat_deg: number; lon_deg: number;
+  sigma_m: number; confidence: number; n_obs: number; received_unix_ms: number;
+}
+export interface ModuleStatus {
+  vehicle: string; sysid: number; role: string; health: number; state: number; uptime_s: number; version: number; age_s: number;
+}
+export interface Board {
+  targets: Target[]; tasks: DeliveryTask[]; reports: TargetReport[]; modules: ModuleStatus[]; auto_dispatch: boolean;
+}
+export interface DiscoveredSystem {
+  sysid: number; compid: number; heard_on: string; endpoint: string; mav_type: number; autopilot: number;
+  messages: number; last_seen_age_s: number;
+}
+export interface AddVehicleReq {
+  callsign: string; sysid: number; role: "scout" | "delivery"; udp_port: number; udp_remote?: string; band_m: number;
+  kits?: Array<{ slot: number; servo_channel: number }>;
+}
+export type Diagnostics =
+  | { ok: true; data: { hints: string[]; [k: string]: unknown } }
+  | { ok: false; error?: ErrorInfo | null };
+export type TargetCmd =
+  | { kind: "dispatch"; vehicle: string; target_id: number; lat: number; lon: number; drop_alt_m?: number }
+  | { kind: "abort"; task_id: number }
+  | { kind: "auto"; on: boolean };
+
+/** rs_air health bits (RS_MODULE_STATUS.health), see docs/protocol.md. */
+/** One waypoint of a core route (rs.v1.Waypoint). */
+export interface RouteWaypoint { lat_deg: number; lon_deg: number; alt_rel_m: number; hold_s: number }
+/** A route as listed by rs_core's RouteService (polled at 1 Hz). `on_end`: 0 hold, 1 RTL, 2 land. */
+export interface Route {
+  route_id: number; vehicle: string; waypoints: RouteWaypoint[]; current: number;
+  state: "ACTIVE" | "PAUSED" | "DONE" | "ABORTED"; reason: string; on_end: number; acceptance_m: number;
+  source: string; actor: string; created_unix_ms: number; updated_unix_ms: number; distance_to_next_m: number;
+}
+export type RouteCmdKind = "pause" | "resume" | "cancel";
+export const ROUTE_END = ["hold", "RTL", "land"];
+
+export const MODULE_HEALTH: Array<[number, string]> = [[1, "FC link"], [2, "GCS heard"], [4, "detector"], [8, "payload"], [16, "LoRa"]];
+
+export const api = {
+  vehicle: (cmd: VehicleCmd) => invoke<Ack>("vehicle_command", { cmd }),
+  mission: (kind: MissionCmdKind) => invoke<Ack>("mission_command", { kind }),
+  dev: (cmd: DevCmd) => invoke<Ack>("dev_command", { cmd }),
+  getParam: (vehicle: string, name: string) =>
+    invoke<{ ok: boolean; name: string; value: number; error?: ErrorInfo | null }>("get_param", { vehicle, name }),
+  dump: () => invoke<string>("dump_state"),
+  addVehicle: (req: AddVehicleReq) => invoke<Ack>("add_vehicle", { req }),
+  removeVehicle: (vehicle: string, force: boolean) => invoke<Ack>("remove_vehicle", { vehicle, force }),
+  diagnostics: (vehicle: string) => invoke<Diagnostics>("diagnostics", { vehicle }),
+  discovered: () => invoke<DiscoveredSystem[]>("discovered"),
+  exportFleet: () => invoke<string>("export_fleet"),
+  gotoGroup: (req: { vehicles: string; lat: number; lon: number; alt_m?: number; spacing_m?: number; confirmed?: boolean }) =>
+    invoke<Ack>("goto_group", { req }),
+  route: (kind: RouteCmdKind, route_id: number) => invoke<Ack>("route_command", { cmd: { kind, route_id } }),
+  target: (cmd: TargetCmd) => invoke<Ack & { task_id?: number }>("target_command", { cmd }),
+  setCoreAddr: (addr: string) => invoke<void>("set_core_addr", { addr }),
+  coreAddr: () => invoke<string>("core_addr"),
+  ready: () => invoke<void>("ui_ready"),
+  log: (level: "info" | "error", msg: string) => invoke<void>("ui_log", { level, msg }).catch(() => {}),
+};
+
+export function describeError(e: ErrorInfo | null | undefined): string {
+  if (!e) return "unknown error";
+  const ctx = Object.entries(e.context ?? {}).map(([k, v]) => `${k}=${v}`).join(" ");
+  return `${e.code}: ${e.message}${ctx ? ` [${ctx}]` : ""}`;
+}

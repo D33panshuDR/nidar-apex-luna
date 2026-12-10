@@ -1,0 +1,131 @@
+#pragma once
+// Configuration model (doc 02 §7): config/fleet.yaml, config/policy.yaml, config/profiles/<name>.yaml.
+// load_config() validates everything and reports *all* problems in one Error, not just the first.
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "rs/common/error.hpp"
+#include "rs/common/geo.hpp"
+#include "rs/common/types.hpp"
+
+namespace rs {
+
+struct KitSlotConfig {
+  uint8_t slot{0};
+  uint8_t servo_channel{0};
+  uint16_t release_pwm{1900};
+  uint16_t locked_pwm{1100};
+};
+
+struct VehicleConfig {
+  std::string callsign;
+  VehicleId id;
+  VehicleRole role{VehicleRole::kDelivery};
+  uint16_t udp_port{0};          // GCS-side port for this vehicle's IP link
+  std::string udp_remote;        // optional fixed "host:port"; empty = learn from first datagram
+  double band_m{0};
+  int pad_row{0};
+  int pad_col{0};
+  std::vector<KitSlotConfig> kits;
+};
+
+struct FleetConfig {
+  geo::LatLon origin;
+  double origin_alt_amsl_m{0};
+  uint8_t gcs_sysid{255};
+  uint8_t gcs_compid{190};
+  geo::LatLon pad_center;
+  double pad_cell_m{1.22};
+  std::vector<VehicleConfig> vehicles;
+
+  const VehicleConfig* find(std::string_view callsign_or_sysid) const;
+  const VehicleConfig* find(VehicleId id) const;
+  // Home position of a pad cell (row 0 = north, col 0 = west, (1,1) = centre).
+  geo::LatLon pad_cell_position(int row, int col) const;
+};
+
+struct CommsPolicy {
+  double heartbeat_hz{1.0};
+  double link_down_after_s{3.0};
+  double link_up_after_s{2.0};
+  double recovering_hold_s{5.0};
+  double degraded_loss_pct{20.0};
+  double recover_loss_pct{5.0};
+  double degraded_rtt_ms{1000.0};
+  double loss_window_s{5.0};
+  double timesync_period_s{1.0};
+  double queue_ttl_s{5.0};
+};
+
+struct CommandPolicy {
+  int ack_timeout_ms{1500};
+  int max_retries{3};
+  int temp_rejected_backoff_ms{500};
+  int mode_verify_ms{2500};
+  size_t queue_limit{64};
+};
+
+struct TelemetryPolicy {
+  std::map<std::string, double> rates_hz;  // MAVLink message name -> Hz
+};
+
+struct HealthPolicy {
+  double max_hdop{1.5};
+  int min_sats{6};
+  double min_battery_pct{30.0};
+  double vehicle_lost_s{3.0};
+};
+
+struct FailsafePolicy {
+  bool enabled{true};
+  double eval_hz{10.0};
+  double low_battery_pct{25.0};
+  double critical_battery_pct{15.0};
+  double fence_margin_m{3.0};
+};
+
+struct DeconflictionPolicy {
+  double min_horizontal_m{5.0};
+  double min_vertical_m{3.0};
+  double airborne_alt_m{1.0};
+};
+
+struct GeofencePolicy {
+  geo::Polygon polygon;
+  double max_alt_m{60.0};
+};
+
+struct PolicyConfig {
+  CommsPolicy comms;
+  CommandPolicy commands;
+  TelemetryPolicy telemetry;
+  HealthPolicy health;
+  FailsafePolicy failsafe;
+  DeconflictionPolicy deconfliction;
+  GeofencePolicy geofence;
+};
+
+struct ProfileConfig {
+  std::string name;
+  bool dev_service{false};
+  bool interventions_need_confirm{true};
+  std::string grpc_listen{"127.0.0.1:50051"};
+  bool grpc_reflection{false};
+  std::string log_level{"info"};
+};
+
+struct Config {
+  FleetConfig fleet;
+  PolicyConfig policy;
+  ProfileConfig profile;
+  std::filesystem::path dir;
+};
+
+Result<Config> load_config(const std::filesystem::path& dir, std::string_view profile);
+
+}  // namespace rs

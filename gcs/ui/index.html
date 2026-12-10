@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RescueSwarm GCS · Team Apex Luna</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header id="topbar">
+      <div class="brand">
+        <img class="team-logo" src="/moonlab.webp" alt="Moonlab" />
+        <div class="brand-text">
+          <div class="brand-name">RescueSwarm <span>GCS</span></div>
+          <div class="brand-team">Team Apex Luna · Moonlab</div>
+        </div>
+      </div>
+      <button id="conn" class="pill" title="Click to change the rs_core address">connecting…</button>
+      <span id="profile" class="pill muted">profile ?</span>
+      <span id="mission" class="pill muted">mission ?</span>
+      <span id="stale" class="pill warn hidden">telemetry stale</span>
+      <div class="spacer"></div>
+      <div class="safety">
+        <button class="btn safety-hold" data-mission="abort_hold" title="Abort: every vehicle holds position (BRAKE)">HOLD ALL</button>
+        <button class="btn safety-rtl" data-mission="recall" title="Recall: every vehicle returns to launch">RECALL ALL</button>
+        <button class="btn safety-land" data-mission="abort_land" title="Abort: every vehicle lands where it is">LAND ALL</button>
+      </div>
+    </header>
+
+    <main id="layout">
+      <section id="left">
+        <div id="map-wrap" class="card">
+          <div class="card-title">
+            Map <span class="muted" id="map-hint">select a vehicle, then click the map to set a goto target</span>
+            <div class="spacer"></div>
+            <label class="muted small"><input type="checkbox" id="trails" checked /> trails</label>
+          </div>
+          <svg id="map" role="img" aria-label="Fleet map"></svg>
+        </div>
+        <div class="card" id="fleet-card">
+          <div class="card-title">
+            Fleet
+            <div class="group-bar">
+              <span class="muted small" id="group-count">0 selected</span>
+              <button class="btn tiny" id="group-goto" title="Select drones with the checkboxes, then click the map">Goto group…</button>
+              <button class="btn tiny" id="group-rtl" title="Return the checked drones to launch">RTL group</button>
+              <button class="btn tiny" id="group-hold" title="Hold the checked drones">Hold group</button>
+            </div>
+            <div class="spacer"></div>
+            <button class="btn tiny" id="discovered-btn" title="MAVLink systems the GCS hears that are not in the fleet">Discovered…</button>
+            <button class="btn tiny" id="export-btn" title="Show the current fleet as fleet.yaml">Export</button>
+            <button class="btn tiny primary" id="add-btn">+ Add drone</button>
+          </div>
+          <div class="table-wrap">
+            <table id="fleet">
+              <thead>
+                <tr>
+                  <th><input type="checkbox" id="group-all" title="Select all" /></th><th>ID</th><th>Link</th><th>Mode</th><th>Armed</th><th>Alt</th><th>GS</th><th>Batt</th>
+                  <th>GPS</th><th>Health</th><th>Failsafe</th><th>Quick</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="right">
+        <div class="card" id="vehicle-panel">
+          <div class="card-title">Vehicle <span id="sel-name" class="sel">none selected</span></div>
+          <div id="sel-body" class="muted">Click a row or a map marker.</div>
+        </div>
+        <div class="card" id="mission-card">
+          <div class="card-title">
+            Targets &amp; deliveries
+            <div class="spacer"></div>
+            <label class="small" title="rs_mission dispatches a delivery drone to every confirmed target"><input type="checkbox" id="auto-dispatch" /> auto dispatch</label>
+          </div>
+          <div id="mission-body" class="muted small">No targets yet. Scouts report people as RS_TARGET_REPORT; rs_mission fuses and confirms them.</div>
+        </div>
+        <div class="card" id="events-card">
+          <div class="card-title">
+            Events
+            <div class="spacer"></div>
+            <select id="ev-sev" title="Minimum severity">
+              <option value="0">all</option><option value="1" selected>info+</option>
+              <option value="2">warn+</option><option value="3">error+</option>
+            </select>
+            <input id="ev-filter" placeholder="filter" size="10" />
+            <button id="ev-pause" class="btn tiny">pause</button>
+          </div>
+          <ol id="events"></ol>
+        </div>
+        <details class="card hidden" id="dev-card">
+          <summary class="card-title">Developer tools <span class="muted small">(dev profile only)</span></summary>
+          <div id="dev-body"></div>
+        </details>
+      </section>
+    </main>
+
+    <div id="toasts" aria-live="polite"></div>
+    <div id="modal" class="hidden" role="dialog" aria-modal="true">
+      <div class="modal-box">
+        <div id="modal-text"></div>
+        <div class="modal-actions">
+          <button id="modal-cancel" class="btn">Cancel</button>
+          <button id="modal-ok" class="btn primary">Confirm</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

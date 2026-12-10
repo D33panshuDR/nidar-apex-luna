@@ -1,0 +1,19 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+enum AbortKind { ABORT_KIND_UNSPECIFIED = 0; HOLD_ALL = 1; LAND_ALL = 2; }
+message AbortRequest { AbortKind kind = 1; }
+message MissionState {
+  string state = 1;          // P1: IDLE / ABORTED_HOLD / RECALLING / LANDING_ALL
+  string profile = 2;
+  double uptime_s = 3;
+  uint32 gcs_app_epoch = 4;
+}
+
+// P1 subset. LoadMissionFile / Plan / RunPreflight / Start arrive in P4.
+service MissionService {
+  rpc Abort(AbortRequest) returns (CommandAck);   // permitted action, never needs confirmation
+  rpc RecallAll(Empty) returns (CommandAck);      // permitted action
+  rpc GetState(Empty) returns (MissionState);
+}

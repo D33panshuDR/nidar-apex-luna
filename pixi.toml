@@ -1,0 +1,99 @@
+[workspace]
+name = "nidar-swarm"
+version = "0.1.0"
+description = "NIDAR swarm: UAV module (rs_air) + GCS (C++ rs_core, Python rs_mission, Tauri UI)"
+channels = ["conda-forge"]
+# linux-aarch64 is for companion computers (Raspberry Pi): only the slim `air` environment solves there.
+platforms = ["linux-64", "linux-aarch64"]
+
+# Default feature: what rs_air needs on a drone (every environment, every platform).
+[dependencies]
+python = "3.12.*"
+pyyaml = ">=6.0"
+pydantic = ">=2.6"
+numpy = ">=1.26"
+lxml = "*"      # mavgen (pixi run mavlink-py)
+future = "*"    # mavgen
+
+[pypi-dependencies]
+pymavlink = ">=2.4.41"
+
+# GCS, development and test tools (x86-64 laptop only).
+[feature.gcs]
+platforms = ["linux-64"]
+
+[feature.gcs.dependencies]
+# C++ toolchain and libraries (GCS core)
+cmake = ">=3.28"
+ninja = "*"
+pkg-config = "*"
+asio = ">=1.30"
+spdlog = ">=1.14"
+fmt = "*"
+yaml-cpp = ">=0.8"
+nlohmann_json = ">=3.11"
+gtest = ">=1.14"
+libgrpc = ">=1.62"
+libprotobuf = "*"
+libsqlite = ">=3.45"
+cli11 = ">=2.4"
+# Python: rs_mission (GCS), rsctl, tests
+grpcio = "*"
+grpcio-tools = "*"
+protobuf = "*"
+shapely = ">=2.0"
+pytest = ">=8.0"
+hypothesis = "*"
+ruff = "*"
+mypy = "*"
+
+[feature.gcs.activation.env]
+# Build with the system GCC (C++23) against the env's libraries; the conda-forge gcc broke on paths with spaces.
+CC = "/usr/bin/gcc"
+CXX = "/usr/bin/g++"
+
+[environments]
+default = ["gcs"]            # GCS laptop: everything (linux-64)
+air = []                     # companion computer: rs_air only (linux-64 and linux-aarch64)
+
+[tasks]
+# --- GCS core (C++) ---
+configure = "cmake -S gcs/core -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+build = { cmd = "cmake --build build/debug", depends-on = ["configure"] }
+configure-asan = "cmake -S gcs/core -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRS_SANITIZE=address,undefined"
+build-asan = { cmd = "cmake --build build/asan", depends-on = ["configure-asan"] }
+test-cpp = { cmd = "ctest --test-dir build/debug --output-on-failure", depends-on = ["build"] }
+test-asan = { cmd = "ctest --test-dir build/asan --output-on-failure", depends-on = ["build-asan"] }
+core = { cmd = "build/debug/apps/rs_core/rs_core --config config --profile sitl", depends-on = ["build"] }
+
+# --- Generated code ---
+proto-py = "python tools/gen_proto_py.py"
+mavlink-py = "python tools/gen_mavlink_py.py"
+gen = { depends-on = ["proto-py", "mavlink-py"] }
+
+# --- Python ---
+test-py = { cmd = "pytest -q", depends-on = ["gen"] }
+test = { depends-on = ["test-cpp", "test-py"] }
+lint = "ruff check tools sim tests py/rsctl shared uav gcs/mission gcs/planning"
+typecheck = "mypy"
+
+# --- Run ---
+air = { cmd = "python -m rs_air", env = { PYTHONPATH = "py:shared/py:uav" } }
+mission = { cmd = "python -m rs_mission", env = { PYTHONPATH = "py:shared/py:gcs/mission" } }
+plan = { cmd = "python -m rs_planning", env = { PYTHONPATH = "py:shared/py:gcs/planning" } }
+sitl-fleet = "python sim/sitl_fleet.py --config config"
+fly-demo = { cmd = "python sim/p1_fly_fleet.py", env = { PYTHONPATH = "py" } }
+e2e = { cmd = "python sim/run_e2e.py", env = { PYTHONPATH = "py:shared/py:uav:gcs/mission" } }
+sim-routes = { cmd = "python sim/run_routes.py", env = { PYTHONPATH = "py:shared/py:gcs/planning" }, depends-on = ["build"] }
+rsctl = { cmd = "python -m rsctl", env = { PYTHONPATH = "py" } }
+
+# --- Tauri UI. GDK_BACKEND / WEBKIT_DISABLE_DMABUF_RENDERER work around WebKitGTK rendering a blank window on
+# Wayland/NVIDIA (DMA-BUF). PKG_CONFIG_PATH lets the env's pkg-config find the system GTK/WebKit libraries. ---
+ui-build = { cmd = "npm ci && npx tauri build --no-bundle", cwd = "gcs/ui", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+ui = { cmd = "./src-tauri/target/release/rescueswarm-gcs-ui", cwd = "gcs/ui", env = { GDK_BACKEND = "x11", WEBKIT_DISABLE_DMABUF_RENDERER = "1" } }
+ui-dev = { cmd = "npx tauri dev", cwd = "gcs/ui", env = { GDK_BACKEND = "x11", WEBKIT_DISABLE_DMABUF_RENDERER = "1", PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+ui-check = { cmd = "npx tsc --noEmit", cwd = "gcs/ui" }
+ui-lint = { cmd = "cargo clippy --all-targets -- -D warnings", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+
+[activation.env]
+PYTHONNOUSERSITE = "1"

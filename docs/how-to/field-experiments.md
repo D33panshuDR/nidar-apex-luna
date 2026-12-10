@@ -1,0 +1,202 @@
+# Run a field experiment
+
+This guide covers flying NIDAR swarm with real drones on a real field: setting up the site, configuring each drone, running the checks, and stepping up from a bench test to the full survey → delivery pipeline. Read [run-sitl.md](run-sitl.md) first. Every step here should already have passed in SITL (software-in-the-loop simulation).
+
+> **Safety comes first, and it is not optional.**
+> - Every drone in the air has a safety pilot holding an RC transmitter. They can switch to a manual mode and take control at any time.
+> - The GCS operator does not fly drones directly.
+> - Follow local aviation rules and your venue's rules: altitude limit, line of sight, people on the field.
+
+## What works in the field today
+
+| Capability | Status in the field |
+|---|---|
+| Telemetry, goto, hold, RTL, land, group goto/RTL, add/remove drones, link diagnostics | Works. These are the same code paths as in SITL. |
+| Delivery to a chosen point (operator dispatch) | Works. The release is **open-loop**: the task reaches `RELEASED`, never `CONFIRMED`, because there are no slot sensors. |
+| Survey → target → automatic dispatch | Only with a **virtual casualty**: the simulated detector, fed with real coordinates in `air.yaml`. No camera detector exists yet. |
+| LoRa backup link | Not built. **If Wi-Fi is lost, ArduPilot's GCS failsafe (`FS_GCS`) takes over.** |
+
+**A delivery drone arms and takes off by itself** when it accepts a task (`DeliveryBehaviour` → `arm_and_takeoff`). Never dispatch to a drone whose pad and propellers are not clear.
+
+## 1. Prepare the site
+
+1. **Network.**
+   - Put the UniFi mesh access points so they cover the whole flight area. Check this with the link walk test in step 5.
+   - Give every companion computer and the GCS laptop a **static IP** on the same subnet (see [ADR 0002](../adr/0002-mesh-network.md)). Write the addresses down. For example:
+     - GCS `192.168.10.2`
+     - S1 `192.168.10.21`
+     - D1 `192.168.10.31`
+2. **GCS firewall.** Allow inbound UDP on every drone's `udp_port` (`14551`… in `fleet.yaml`) and on the discovery port `14550`.
+3. **Site configuration.** Copy the config folder once per site and commit it:
+
+   ```bash
+   cp -r config config-mysite
+   ```
+
+   Then edit these values in `config-mysite/`:
+
+   | File | Key | Set to |
+   |---|---|---|
+   | `fleet.yaml` | `mission_origin` | A surveyed point at the pad: lat, lon, and ground altitude above mean sea level |
+   | `fleet.yaml` | `pad.center`, `pad.cell_m` | The real take-off pad |
+   | `fleet.yaml` | `vehicles[*]` | One entry per real drone. Use only the drones you fly that day. |
+   | `fleet.yaml` | `vehicles[*].band_m` | A cruise altitude per drone, at least 3 m apart (deconfliction relies on this) |
+   | `fleet.yaml` | `vehicles[*].kits` | The servo channel per kit slot, plus release and locked PWM, as measured on the bench |
+   | `policy.yaml` | `geofence.polygon` | **The real flight boundary.** The default polygon is the SITL field in Canberra. |
+   | `policy.yaml` | `geofence.max_alt_m` | The legal or venue ceiling |
+   | `policy.yaml` | `health.min_battery_pct`, `failsafe.*` | Thresholds for your batteries |
+
+   Check the files before going to the field:
+
+   ```bash
+   ./build/debug/apps/rs_core/rs_core --config config-mysite --profile competition --check-config
+   ```
+
+## 2. Configure each drone
+
+### Flight controller (ArduCopter) parameters
+
+These are the values the SITL launcher uses (`sim/sitl_fleet.py`, `boot_params`). Set them with Mission Planner or QGroundControl and write them down per airframe.
+
+| Parameter | Value | Why |
+|---|---|---|
+| `SYSID_THISMAV` (`MAV_SYSID` on 4.7+) | The drone's `sysid` from `fleet.yaml` | The GCS matches drones by sysid |
+| `SERIALn_PROTOCOL` / `SERIALn_BAUD` | `2` (MAVLink 2) and your companion's baud, on the port wired to the companion | — |
+| `FS_GCS_ENABLE` | `1` (RTL) | Losing the GCS heartbeat means coming home, because there is no LoRa yet |
+| `FS_GCS_TIMEOUT` | `5` | — |
+| `RTL_ALT` (`RTL_ALT_M` on 4.7+) | The drone's `band_m` | Return in its own altitude band |
+| `SERVOn_FUNCTION` | `0` for each kit servo channel | `rs_air` drives it with `DO_SET_SERVO` |
+| `SERVOn_TRIM` | The kit's `locked_pwm` | The servo stays locked at boot |
+| Battery, fence and EKF failsafes | Your normal settings | The FC failsafes stay in charge. `rs_air` aborts a task and never fights the FC. |
+
+### Companion computer
+
+Use the slim `air` pixi environment. It solves for `linux-64` and `linux-aarch64` (Raspberry Pi OS 64-bit), and contains only what `rs_air` needs: Python 3.12, pymavlink, pydantic, pyyaml and numpy. There is no C++ toolchain, gRPC or test tooling. Clone the repo at the same git commit as the GCS, then:
+
+```bash
+pixi install -e air
+```
+
+```bash
+pixi run -e air mavlink-py
+```
+
+The second command generates the MAVLink dialect into `shared/py/rs_common/dialect/`. Copy your `config-mysite/` folder next to the repo.
+
+**mavlink-router** connects the FC's serial port to the GCS and to `rs_air`. A sample `/etc/mavlink-router/main.conf` for D1 follows. Check the key names against the mavlink-router version you install; this file has not been tested on hardware.
+
+```ini
+[UartEndpoint fc]
+Device = /dev/serial0
+Baud = 921600
+
+[UdpEndpoint gcs]
+Mode = Normal
+Address = 192.168.10.2
+Port = 14561
+
+[UdpEndpoint rs_air]
+Mode = Normal
+Address = 127.0.0.1
+Port = 14600
+```
+
+Start `rs_air` in **router mode**, which means without `--gcs`:
+
+```bash
+pixi run -e air air --callsign D1 --fc udpin:127.0.0.1:14600 --config config-mysite --state-dir ~/rs-state --log-dir ~/rs-logs
+```
+
+- Run both `mavlink-router` and `rs_air` as systemd services, so they restart if the companion reboots in the air.
+- `--state-dir` holds the payload write-ahead log. Keep it between flights: it records which slots have already fired.
+- **Before each sortie, after loading kits:** if `rs_air` thinks a slot was fired in an earlier flight, delete `~/rs-state/D1` while the drone is on the ground.
+
+## 3. Start the GCS
+
+Use one terminal per process.
+
+```bash
+./build/debug/apps/rs_core/rs_core --config config-mysite --profile competition
+```
+
+```bash
+pixi run mission --config config-mysite --log-dir runs/latest
+```
+
+```bash
+pixi run ui
+```
+
+- **Profile:** `competition` asks for confirmation before interventions (arm, takeoff, goto…) and turns off the developer tools. Use `dev` only on the bench.
+- **Logs:** `rs_core` writes everything for the session to `runs/<time>-competition/`: `core.jsonl`, `events.db`, one tlog per drone, and the fleet as changed at runtime (`fleet.yaml`).
+
+## 4. Pre-flight checks (every sortie)
+
+Do these in the UI with the drones powered on the pad and the propellers off.
+
+1. **Every drone row shows `HEALTHY` link and health `OK`.** If not, select it → *Diagnose link* and follow the hints. The usual causes are:
+   - wrong IP or port in the router;
+   - firewall;
+   - sysid mismatch, which shows as "unexpected sysids";
+   - `rs_air` not running, which shows as "no RS_MODULE_STATUS".
+2. **The `rs_air` line** (vehicle panel) shows `✓ FC link ✓ GCS heard`. Delivery drones also show `✓ payload`.
+3. **GPS fix 3D or better, EKF OK, home set**, and the home position on the map matches the pad.
+4. ***Discovered…* is empty.** If it isn't, some drone is not in the fleet or is sending to the wrong port.
+5. **Kits are loaded and locked.** Use the vehicle panel to move each kit servo once: *Servo ch* → release PWM, then locked PWM.
+6. **Battery is above `health.min_battery_pct`.**
+7. **The safety pilot confirms** RC link, mode switch and kill switch.
+8. **Everyone knows the abort calls:**
+   - **HOLD ALL:** every drone holds position.
+   - **RECALL ALL:** every drone does RTL.
+   - **LAND ALL:** every drone lands where it is.
+
+## 5. Build up in stages
+
+Do not skip a stage. Move on only when the stage passes, and write down the run directory for each stage.
+
+| Stage | What to do | Passes when |
+|---|---|---|
+| **0. Bench** (props off, `dev` profile) | Add or remove a drone from the UI. Run *Diagnose link*. Move the kit servos. Dispatch a delivery to a drone on the bench with **arming disabled on the FC** (`ARMING_CHECK` failing on purpose, or no props and safety switch on); check it is rejected or aborted with `ARM_FAILED`, not stuck. | Every action shows in the event log. The task ends `DONE` with a reason. |
+| **1. Link walk** | Carry one powered drone (props off) to the edges of the flight area and past each access point. | In *Diagnose link*, loss stays under 10 % and the RTT (round-trip time) under 500 ms. No `NO_LINK` periods longer than `FS_GCS_TIMEOUT`. |
+| **2. Single drone, GCS control** | Take off to its band, goto two points, Hold, then RTL from the UI. | Each command's outcome toast is green. The track on the map matches the field. |
+| **3. GCS-loss failsafe** | With the drone hovering, unplug the GCS access point or stop `rs_core`. | The drone RTLs after `FS_GCS_TIMEOUT`, and the safety pilot never had to act. |
+| **4. Two drones, group commands** | Tick both drones → *Goto group…* → click a point → spacing 8 m. Then *RTL group*. | The drones go to separate slots in their own bands and come home. |
+| **5. Delivery to a point** | A delivery drone with a dummy kit, dispatched to a marked spot with `pixi run rsctl dispatch D1 <lat> <lon>`. | Phases go ACCEPTED → TAKEOFF → TRANSIT → DESCEND → RELEASING → RELEASED → CLIMBING → RETURNING → DONE. The kit lands within about 2 m of the mark. |
+| **6. Virtual casualty, manual dispatch** | Put a marker on the ground and set its coordinates as `survey.sim_targets` in `config-mysite/air.yaml` on the scout. Fly the scout over it at its band. When the target turns `CONFIRMED`, press *Dispatch*. | The target is reported, confirmed, tasked and delivered. The kit lands 2.5 m or more from the marker. |
+| **7. Virtual casualty, automatic dispatch** | Same as stage 6, with *auto dispatch* ticked **before** the scout launches. | Same result, with no operator action between the report and the release. |
+
+## 6. Abort procedures
+
+| Situation | Action |
+|---|---|
+| A drone behaves unexpectedly | The safety pilot switches to a manual mode first. Then the operator presses *Hold* on that drone. |
+| Several drones in doubt | **HOLD ALL**, then sort it out. |
+| A delivery must not happen | *Abort* on the task in *Targets & deliveries*. This only works before release; after release the drone is already climbing home. |
+| GCS laptop crashes | Every drone RTLs after `FS_GCS_TIMEOUT` (5 s). |
+| `rs_mission` crashes | Nothing flies on its own. Restart it; it picks up the targets from `rs_core`. |
+| `rs_air` crashes mid-task | The FC keeps its last GUIDED target. The safety pilot takes over or the operator sends RTL. On restart, the payload log stops a slot from being fired twice. |
+
+## 7. After the flight
+
+1. Stop `rs_mission`, then `rs_core` (Ctrl+C), so the logs are flushed.
+2. Copy the companion logs next to the GCS run:
+
+   ```bash
+   rsync -a pi@192.168.10.31:rs-logs/ runs/latest/air-D1/
+   ```
+
+3. Download the FC dataflash logs (`.BIN`) with Mission Planner or QGroundControl, and store them in the same run directory.
+4. Write a short note in `runs/latest/NOTES.md`:
+   - stage, weather and wind;
+   - drones and batteries;
+   - what passed and what failed;
+   - the event sequence numbers of anything odd.
+5. Replay what happened:
+
+   ```bash
+   pixi run rsctl --json events --replay 1000 > runs/latest/events.json
+   ```
+
+   Do this before stopping `rs_core`. Alternatively, open `events.db` with `sqlite3` afterwards.
+
+Every delivery can be traced across all logs by its correlation id `task-<id>`, and every report by `report_seq`. Grep for them in `core.jsonl`, `mission.jsonl` and `air-*.jsonl`.

@@ -1,0 +1,69 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+// Waypoint following (core RouteRunner). A route is an ordered list of waypoints for ONE vehicle, usually
+// produced by rs_planning. The core flies it leg by leg with GUIDED gotos and reports every step as an event
+// (RouteStarted, RouteWaypointReached, RoutePaused, RouteResumed, RouteCompleted, RouteAborted) with
+// correlation id "route-<id>". Any operator movement command (goto, hold, rtl, land, ...) to the vehicle ends
+// its route first.
+
+message Waypoint {
+  double lat_deg = 1;
+  double lon_deg = 2;
+  float alt_rel_m = 3;   // above home; 0 = the vehicle's band altitude
+  float hold_s = 4;      // wait at the waypoint before the next leg (0..600)
+}
+
+enum RouteEnd {
+  ROUTE_END_HOLD = 0;    // stay at the last waypoint (GUIDED)
+  ROUTE_END_RTL = 1;
+  ROUTE_END_LAND = 2;
+}
+
+message FollowRouteRequest {
+  string vehicle = 1;              // callsign or sysid; exactly one armed vehicle in GUIDED
+  repeated Waypoint waypoints = 2; // 1..500
+  float acceptance_m = 3;          // 0 = 2 m; horizontal radius that counts as reached (0.5..50)
+  RouteEnd on_end = 4;
+  float leg_timeout_s = 5;         // 0 = 120 s; a slower leg aborts the route and holds the vehicle
+  string source = 6;               // free text for logs, e.g. "rs_planning coverage"
+  bool confirmed = 7;              // needed in profiles where interventions need confirmation
+}
+
+message FollowRouteAck {
+  CommandAck ack = 1;              // correlation_id = "route-<route_id>"
+  uint32 route_id = 2;
+}
+
+message RouteRef {
+  uint32 route_id = 1;
+}
+
+message Route {
+  uint32 route_id = 1;
+  string vehicle = 2;
+  repeated Waypoint waypoints = 3; // altitudes resolved (band applied)
+  uint32 current = 4;              // index being flown to; == waypoints size when done
+  string state = 5;                // ACTIVE, PAUSED, DONE, ABORTED
+  string reason = 6;               // why it ended or paused
+  RouteEnd on_end = 7;
+  float acceptance_m = 8;
+  string source = 9;
+  string actor = 10;
+  int64 created_unix_ms = 11;
+  int64 updated_unix_ms = 12;
+  double distance_to_next_m = 13;  // horizontal; -1 if unknown
+}
+
+message RouteList {
+  repeated Route routes = 1;       // running and paused first, then the last 100 finished, newest first
+}
+
+service RouteService {
+  rpc FollowRoute(FollowRouteRequest) returns (FollowRouteAck);
+  rpc PauseRoute(RouteRef) returns (CommandAck);    // safety action: no confirmation needed
+  rpc ResumeRoute(RouteRef) returns (CommandAck);
+  rpc CancelRoute(RouteRef) returns (CommandAck);   // safety action
+  rpc ListRoutes(Empty) returns (RouteList);
+}

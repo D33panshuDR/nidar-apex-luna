@@ -1,0 +1,27 @@
+syntax = "proto3";
+package rs.v1;
+
+enum Severity { SEV_DEBUG = 0; SEV_INFO = 1; SEV_WARN = 2; SEV_ERROR = 3; SEV_CRITICAL = 4; }
+
+message Event {
+  uint64 seq = 1;
+  int64 ts_unix_ms = 2;
+  string type = 3;             // e.g. VehicleConnected, CommandResult, LinkStateChanged, FailsafeTriggered
+  Severity severity = 4;
+  string vehicle = 5;          // callsign, empty for fleet-wide events
+  string correlation_id = 6;
+  string command_id = 7;
+  string actor = 8;
+  string message = 9;
+  string details_json = 10;
+}
+message EventFilter {
+  uint32 replay_last = 1;      // replay this many recent events first (max 2000)
+  repeated string types = 2;   // empty = all
+  string vehicle = 3;
+  Severity min_severity = 4;
+}
+
+service EventService {
+  rpc Subscribe(EventFilter) returns (stream Event);
+}

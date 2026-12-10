@@ -1,0 +1,101 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+message VehicleInfo {
+  string callsign = 1;
+  uint32 sysid = 2;
+  string role = 3;
+  float band_m = 4;
+  uint32 kit_slots = 5;
+}
+message VehicleList { repeated VehicleInfo vehicles = 1; }
+
+message Telemetry {
+  string callsign = 1;
+  uint32 sysid = 2;
+  bool connected = 3;
+  string link_state = 4;          // composite: IP_HEALTHY, IP_DEGRADED, LORA_ONLY, NO_LINK, IP_RECOVERING
+  string mode = 5;
+  bool armed = 6;
+  double lat_deg = 7;
+  double lon_deg = 8;
+  float alt_rel_m = 9;
+  float alt_amsl_m = 10;
+  float heading_deg = 11;
+  float groundspeed_mps = 12;
+  float climb_mps = 13;
+  float battery_v = 14;
+  int32 battery_pct = 15;
+  uint32 gps_fix = 16;
+  uint32 sats = 17;
+  float hdop = 18;
+  bool ekf_ok = 19;
+  string health = 20;             // OK, DEGRADED, UNUSABLE
+  repeated string health_reasons = 21;
+  int64 heartbeat_age_ms = 22;
+  float link_loss_pct = 23;
+  float rtt_ms = 24;
+  string last_statustext = 25;
+  string safety_action = 26;      // NONE, HOLD, RTL, LAND
+  bool home_set = 27;
+  double home_lat_deg = 28;
+  double home_lon_deg = 29;
+  float band_m = 30;
+  string role = 31;
+  int64 rx_msgs = 32;
+}
+message TelemetryBatch { repeated Telemetry vehicles = 1; int64 ts_unix_ms = 2; }
+message TelemetryFilter { repeated string vehicles = 1; float rate_hz = 2; }
+
+// ---- runtime fleet admin (doc: docs/architecture.md "Fleet admin")
+message KitSlot { uint32 slot = 1; uint32 servo_channel = 2; uint32 release_pwm = 3; uint32 locked_pwm = 4; }
+message AddVehicleRequest {
+  string callsign = 1;          // 1-16 chars [A-Za-z0-9_-]
+  uint32 sysid = 2;             // 1..254, not the GCS sysid
+  string role = 3;              // "scout" or "delivery"
+  uint32 udp_port = 4;          // GCS-side port for this drone (>= 1024)
+  string udp_remote = 5;        // optional fixed "host:port"; empty = learn from the first datagram
+  float band_m = 6;             // cruise altitude band, 2..120 m
+  repeated KitSlot kits = 7;
+}
+message RemoveVehicleRequest { VehicleRef vehicle = 1; bool force = 2; }  // force: allowed while armed
+
+message DiagnosticsRequest { VehicleRef vehicle = 1; }
+// JSON so the panel can grow without proto churn: link, adapter (remote, bytes), rs_air module, hints[].
+message Diagnostics { string json = 1; ErrorInfo error = 2; bool ok = 3; }
+
+message DiscoveredSystem {
+  uint32 sysid = 1;
+  uint32 compid = 2;
+  string heard_on = 3;
+  string endpoint = 4;
+  uint32 mav_type = 5;
+  uint32 autopilot = 6;
+  uint64 messages = 7;
+  double last_seen_age_s = 8;
+}
+message DiscoveredList { repeated DiscoveredSystem systems = 1; }
+message FleetYaml { string yaml = 1; }
+
+// Send several vehicles to one point, spread on a circle (radius >= spacing_m) so they never share a slot.
+// vehicles: "all", "scouts", "delivery", a callsign/sysid, or a comma list "S1,D2".
+message GotoGroupRequest {
+  string vehicles = 1;
+  GeoPoint target = 2;          // alt_m <= 0 means "each vehicle at its own band"
+  float spacing_m = 3;          // default 5 when 0
+  bool bypass_checks = 4;
+  bool confirmed = 5;
+}
+
+service FleetService {
+  rpc ListVehicles(Empty) returns (VehicleList);
+  rpc AddVehicle(AddVehicleRequest) returns (CommandAck);
+  rpc RemoveVehicle(RemoveVehicleRequest) returns (CommandAck);
+  rpc GetDiagnostics(DiagnosticsRequest) returns (Diagnostics);
+  rpc ListDiscovered(Empty) returns (DiscoveredList);
+  rpc ExportFleet(Empty) returns (FleetYaml);
+  rpc GotoGroup(GotoGroupRequest) returns (CommandAck);
+  rpc GetTelemetry(TelemetryFilter) returns (TelemetryBatch);
+  rpc StreamTelemetry(TelemetryFilter) returns (stream TelemetryBatch);  // default 4 Hz, max 10 Hz
+}

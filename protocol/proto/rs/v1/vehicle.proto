@@ -1,0 +1,29 @@
+syntax = "proto3";
+package rs.v1;
+import "rs/v1/common.proto";
+
+// Low-level per-vehicle commands. In the competition profile each one is a manual intervention:
+// it needs confirmed=true and is audited.
+message ArmRequest { VehicleRef vehicle = 1; bool force = 2; bool confirmed = 3; }
+message SetModeRequest { VehicleRef vehicle = 1; string mode = 2; bool confirmed = 3; }
+message TakeoffRequest { VehicleRef vehicle = 1; float alt_m = 2; bool confirmed = 3; }
+message GotoRequest { VehicleRef vehicle = 1; GeoPoint target = 2; bool bypass_checks = 3; bool confirmed = 4; }
+message SimpleVehicleRequest { VehicleRef vehicle = 1; bool confirmed = 2; }
+message ServoRequest { VehicleRef vehicle = 1; uint32 channel = 2; uint32 pwm = 3; bool confirmed = 4; }
+message ParamRequest { VehicleRef vehicle = 1; string name = 2; }
+message SetParamRequest { VehicleRef vehicle = 1; string name = 2; double value = 3; bool confirmed = 4; }
+message ParamValue { string name = 1; double value = 2; ErrorInfo error = 3; bool ok = 4; }
+
+service VehicleService {
+  rpc Arm(ArmRequest) returns (CommandAck);
+  rpc Disarm(ArmRequest) returns (CommandAck);
+  rpc SetMode(SetModeRequest) returns (CommandAck);
+  rpc Takeoff(TakeoffRequest) returns (CommandAck);       // GUIDED -> arm -> NAV_TAKEOFF as one sequence
+  rpc GotoPosition(GotoRequest) returns (CommandAck);     // fence + deconfliction checked unless bypass (dev)
+  rpc Hold(SimpleVehicleRequest) returns (CommandAck);    // BRAKE; vehicle may be "all"
+  rpc ReturnToLaunch(SimpleVehicleRequest) returns (CommandAck);
+  rpc Land(SimpleVehicleRequest) returns (CommandAck);
+  rpc SetServo(ServoRequest) returns (CommandAck);
+  rpc GetParam(ParamRequest) returns (ParamValue);        // waits for the vehicle (deadline ~5 s)
+  rpc SetParam(SetParamRequest) returns (CommandAck);     // verified by read-back; result as event
+}

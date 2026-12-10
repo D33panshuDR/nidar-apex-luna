@@ -1,0 +1,16 @@
+[tool.pytest.ini_options]
+pythonpath = ["py", "shared/py", "uav", "gcs/mission", "gcs/planning", "."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["py/rs", "shared/py/rs_common/dialect"]
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
+files = ["shared/py/rs_common", "uav/rs_air", "gcs/mission/rs_mission", "gcs/planning/rs_planning"]
+mypy_path = "py:shared/py:uav:gcs/mission:gcs/planning"
+explicit_package_bases = true
+ignore_missing_imports = true
+exclude = ["shared/py/rs_common/dialect/"]

@@ -1,0 +1,78 @@
+#include <gtest/gtest.h>
+
+#include "rs/mavlink/util.hpp"
+
+namespace rs::mav {
+
+TEST(MavlinkUtil, NamesAndModes) {
+  EXPECT_EQ(msg_name(MAVLINK_MSG_ID_HEARTBEAT), "HEARTBEAT");
+  EXPECT_EQ(msg_name(MAVLINK_MSG_ID_RS_TARGET_REPORT), "RS_TARGET_REPORT");
+  EXPECT_EQ(msg_id("GLOBAL_POSITION_INT"), 33u);
+  EXPECT_FALSE(msg_id("NOPE").has_value());
+  EXPECT_EQ(copter_mode_number("guided"), 4u);
+  EXPECT_EQ(copter_mode_name(6), "RTL");
+  EXPECT_FALSE(copter_mode_number("WARP").has_value());
+}
+
+TEST(MavlinkUtil, CustomMessageRoundTrip) {
+  mavlink_message_t m;
+  mavlink_msg_rs_target_report_pack(1, 191, &m, 123456789ULL, -353632620, 1491652370, 17, 250, 90, 2, 0, 5, 3);
+  const auto bytes = to_bytes(m);
+  mavlink_message_t out{};
+  mavlink_status_t st{};
+  mavlink_message_t rx{};
+  mavlink_status_t rst{};
+  uint8_t r = MAVLINK_FRAMING_INCOMPLETE;
+  for (uint8_t b : bytes) r = mavlink_frame_char_buffer(&rx, &rst, b, &out, &st);
+  ASSERT_EQ(r, MAVLINK_FRAMING_OK);
+  mavlink_rs_target_report_t t;
+  mavlink_msg_rs_target_report_decode(&out, &t);
+  EXPECT_EQ(t.report_seq, 17u);
+  EXPECT_EQ(t.sigma_cm, 250);
+  EXPECT_EQ(t.multiplicity, 2);
+  EXPECT_EQ(t.track_id, 5);
+  EXPECT_EQ(t.n_obs, 3);
+}
+
+namespace {
+mavlink_message_t reparse(const mavlink_message_t& m) {
+  const auto bytes = to_bytes(m);
+  mavlink_message_t out{};
+  mavlink_status_t st{};
+  mavlink_message_t rx{};
+  mavlink_status_t rst{};
+  for (uint8_t b : bytes) mavlink_frame_char_buffer(&rx, &rst, b, &out, &st);
+  return out;
+}
+}  // namespace
+
+TEST(MavlinkUtil, DeliveryTaskRoundTrip) {
+  mavlink_message_t m;
+  mavlink_msg_rs_delivery_task_pack(255, 190, &m, 9001, -353631000, 1491653000, 4, 50, 140, 300, 11, 255, 0);
+
+  const auto out = reparse(m);
+  mavlink_rs_delivery_task_t r;
+  mavlink_msg_rs_delivery_task_decode(&out, &r);
+
+  EXPECT_EQ(out.msgid, MAVLINK_MSG_ID_RS_DELIVERY_TASK);
+  EXPECT_EQ(r.task_id, 9001u);
+  EXPECT_EQ(r.target_system, 11);
+  EXPECT_EQ(r.drop_alt_dm, 50);
+}
+
+TEST(MavlinkUtil, DeliveryStatusAndModuleStatusRoundTrip) {
+  mavlink_message_t a;
+  mavlink_message_t b;
+  mavlink_msg_rs_delivery_status_pack(11, 191, &a, 9001, 6, 2, 0);
+  mavlink_msg_rs_module_status_pack(11, 191, &b, 120, 100, 2, 0x0b, 3);
+
+  const auto oa = reparse(a);
+  const auto ob = reparse(b);
+
+  EXPECT_EQ(mavlink_msg_rs_delivery_status_get_phase(&oa), 6);
+  EXPECT_EQ(mavlink_msg_rs_delivery_status_get_task_id(&oa), 9001u);
+  EXPECT_EQ(mavlink_msg_rs_module_status_get_health(&ob), 0x0b);
+  EXPECT_EQ(msg_name(MAVLINK_MSG_ID_RS_MODULE_STATUS), "RS_MODULE_STATUS");
+}
+
+}  // namespace rs::mav

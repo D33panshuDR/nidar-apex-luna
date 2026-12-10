@@ -1,0 +1,16 @@
+.pixi/
+.vscode/
+build/
+runs/
+sim_runs/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+gcs/ui/node_modules/
+gcs/ui/dist/
+gcs/ui/src-tauri/target/
+# generated code
+py/rs/
+shared/py/rs_common/dialect/

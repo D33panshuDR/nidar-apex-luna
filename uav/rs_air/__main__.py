@@ -1,0 +1,96 @@
+"""rs_air entry point.
+
+    python -m rs_air --callsign D1 --fc tcp:127.0.0.1:5762 --gcs 127.0.0.1:14561     # bridge (SITL)
+    python -m rs_air --callsign D1 --fc udpin:127.0.0.1:14560                         # behind mavlink-router
+
+Role, sysid and kit slots come from ``config/fleet.yaml``; tuning from ``config/air.yaml``.
+Logs go to ``<log-dir>/air-<callsign>.jsonl``; crash-safe state to ``<state-dir>/<callsign>/``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import time
+from pathlib import Path
+
+from rs_common.config import ConfigError, load_air, load_fleet
+from rs_common.geo import LocalFrame
+from rs_common.logs import setup_logging
+
+from .agent import Agent
+from .delivery.hardware import make_delivery_hardware
+from .fc.mavlink import MavlinkFci
+from .geotag.survey import make_frame_source
+from .link import BridgeLink, GcsLink, RouterLink
+from .store import StateStore
+
+logger = logging.getLogger("rs_air")
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="rs_air", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--callsign", required=True)
+    ap.add_argument("--fc", required=True, help="pymavlink URL of the flight controller (tcp:, udpin:, /dev/tty...)")
+    ap.add_argument("--gcs", default="", help="host:port of rs_core for this vehicle (bridge mode); empty = router mode")
+    ap.add_argument("--config", type=Path, default=ROOT / "config")
+    ap.add_argument("--air-config", type=Path, default=None, help="directory holding air.yaml (default: --config)")
+    ap.add_argument("--state-dir", type=Path, default=ROOT / "runs" / "air-state")
+    ap.add_argument("--log-dir", type=Path, default=ROOT / "runs" / "air-logs")
+    ap.add_argument("--log-level", default="info")
+    return ap.parse_args(argv)
+
+
+def _split_hostport(s: str) -> tuple[str, int]:
+    host, _, port = s.rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ConfigError(f"--gcs must be host:port, got {s!r}")
+    return host, int(port)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    setup_logging("rs_air", args.log_dir / f"air-{args.callsign}.jsonl", args.log_level)
+    try:
+        fleet = load_fleet(args.config)
+        vehicle = fleet.by_callsign(args.callsign)
+        cfg = load_air(args.air_config or args.config)
+        gcs = _split_hostport(args.gcs) if args.gcs else None
+    except ConfigError as err:
+        logger.error("configuration error", extra={"error": str(err)})
+        return 2
+    origin = fleet.mission_origin.latlon()
+    frame = LocalFrame(origin)
+    fci = MavlinkFci(args.fc, vehicle.sysid, origin)
+    link: GcsLink = BridgeLink(fci, gcs[0], gcs[1], vehicle.sysid) if gcs else RouterLink(fci)
+    store = StateStore(args.state_dir / vehicle.callsign)
+    agent = Agent(vehicle, cfg, frame, fci, link, store, time.monotonic, time.time,
+                  frame_source=make_frame_source(cfg, frame, time.monotonic) if vehicle.role == "scout" else None,
+                  hardware=make_delivery_hardware(cfg.delivery, vehicle.kits, fci) if vehicle.role == "delivery" else None)
+    stop = False
+
+    def _stop(*_: object) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+    period = 1.0 / cfg.tick_hz
+    logger.info("running", extra={"fc": args.fc, "gcs": args.gcs or "router", "tick_hz": cfg.tick_hz})
+    try:
+        while not stop:
+            t0 = time.monotonic()
+            agent.tick()
+            time.sleep(max(0.0, period - (time.monotonic() - t0)))
+    except Exception:
+        logger.exception("rs_air crashed")
+        return 1
+    logger.info("stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

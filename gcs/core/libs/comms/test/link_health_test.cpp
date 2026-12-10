@@ -1,0 +1,62 @@
+#include <gtest/gtest.h>
+
+#include "rs/comms/link_health.hpp"
+#include "test_util.hpp"
+
+namespace rs::comms {
+using namespace std::chrono_literals;
+
+class LinkHealthTest : public ::testing::Test {
+ protected:
+  CommsPolicy pol;
+  TimePoint t0{std::chrono::seconds(100)};
+  mavlink_message_t msg(uint8_t seq) {
+    mavlink_message_t m{};
+    m.sysid = 11;
+    m.compid = 1;
+    m.seq = seq;
+    return m;
+  }
+};
+
+TEST_F(LinkHealthTest, DownUntilHeardContinuouslyThenUpThenDownOnSilence) {
+  LinkHealthMonitor h(pol, Transport::kIp, "udp");
+  EXPECT_EQ(h.evaluate(t0), TransportState::kDown);
+  uint8_t seq = 0;
+  TimePoint t = t0;
+  for (int i = 0; i < 10; ++i, t += 100ms) h.on_rx(t, msg(seq++));
+  EXPECT_EQ(h.evaluate(t), TransportState::kDown);  // only 1 s heard, link_up_after_s = 2
+  for (int i = 0; i < 15; ++i, t += 100ms) h.on_rx(t, msg(seq++));
+  EXPECT_EQ(h.evaluate(t), TransportState::kUp);
+  EXPECT_NEAR(h.loss_pct(t), 0.0, 1e-9);
+  EXPECT_EQ(h.evaluate(t + 3500ms), TransportState::kDown);
+}
+
+TEST_F(LinkHealthTest, SequenceGapsGiveLossAndDegradedState) {
+  LinkHealthMonitor h(pol, Transport::kIp, "udp");
+  TimePoint t = t0;
+  uint8_t seq = 0;
+  for (int i = 0; i < 30; ++i, t += 100ms) h.on_rx(t, msg(seq++));
+  ASSERT_EQ(h.evaluate(t), TransportState::kUp);
+  for (int i = 0; i < 40; ++i, t += 100ms) {
+    seq = static_cast<uint8_t>(seq + 2);  // every second message lost
+    h.on_rx(t, msg(seq));
+  }
+  EXPECT_GT(h.loss_pct(t), 40.0);
+  EXPECT_EQ(h.evaluate(t), TransportState::kDegraded);
+}
+
+TEST(CompositeLinkState, RecoveringHoldsThenHealthy) {
+  CommsPolicy pol;
+  CompositeLinkStateMachine c(pol);
+  TimePoint t{std::chrono::seconds(10)};
+  EXPECT_EQ(c.update(t, TransportState::kDown, std::nullopt), CompositeLinkState::kNoLink);
+  EXPECT_EQ(c.update(t, TransportState::kUp, std::nullopt), CompositeLinkState::kIpRecovering);
+  EXPECT_EQ(c.update(t + 2s, TransportState::kUp, std::nullopt), CompositeLinkState::kIpRecovering);
+  EXPECT_EQ(c.update(t + 6s, TransportState::kUp, std::nullopt), CompositeLinkState::kIpHealthy);
+  EXPECT_EQ(c.update(t + 7s, TransportState::kDegraded, std::nullopt), CompositeLinkState::kIpDegraded);
+  EXPECT_EQ(c.update(t + 8s, TransportState::kDown, TransportState::kUp), CompositeLinkState::kLoraOnly);
+  EXPECT_EQ(c.update(t + 9s, TransportState::kDown, TransportState::kDown), CompositeLinkState::kNoLink);
+}
+
+}  // namespace rs::comms

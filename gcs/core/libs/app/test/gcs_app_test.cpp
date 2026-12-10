@@ -1,0 +1,253 @@
+// End-to-end over real loopback UDP: a fake drone talks MAVLink to a running GcsApp.
+#include <gtest/gtest.h>
+
+#include <asio.hpp>
+#include <thread>
+
+#include "rs/app/gcs_app.hpp"
+#include "rs/comms/codecs.hpp"
+
+namespace rs::app {
+using namespace std::chrono_literals;
+
+class FakeUdpDrone {
+ public:
+  FakeUdpDrone(uint8_t sysid, uint16_t gcs_port) : sysid_(sysid), sock_(io_, asio::ip::udp::endpoint(asio::ip::udp::v4(), 0)),
+                                                   gcs_(asio::ip::make_address("127.0.0.1"), gcs_port) {
+    sock_.non_blocking(true);
+  }
+  void heartbeat(uint32_t mode = 0, bool armed = false) {
+    mavlink_message_t m;
+    mavlink_msg_heartbeat_pack(sysid_, 1, &m, MAV_TYPE_QUADROTOR, MAV_AUTOPILOT_ARDUPILOTMEGA,
+                               static_cast<uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0)),
+                               mode, MAV_STATE_STANDBY);
+    send(m);
+  }
+  void send(const mavlink_message_t& m) {
+    auto b = *codec_.encode(m);
+    sock_.send_to(asio::buffer(b), gcs_);
+  }
+  std::vector<mavlink_message_t> receive() {
+    std::vector<mavlink_message_t> out;
+    std::array<uint8_t, 2048> buf{};
+    asio::ip::udp::endpoint from;
+    std::error_code ec;
+    for (;;) {
+      const size_t n = sock_.receive_from(asio::buffer(buf), from, 0, ec);
+      if (ec) break;
+      rx_.decode(std::span<const uint8_t>(buf.data(), n), [&](const mavlink_message_t& m) { out.push_back(m); });
+    }
+    return out;
+  }
+
+ private:
+  uint8_t sysid_;
+  asio::io_context io_;
+  asio::ip::udp::socket sock_;
+  asio::ip::udp::endpoint gcs_;
+  comms::RawMavlinkCodec codec_, rx_;
+};
+
+Config test_config(const std::string& profile) {
+  Config c;
+  c.profile.name = profile;
+  c.profile.dev_service = true;
+  c.profile.interventions_need_confirm = false;
+  c.policy.geofence.max_alt_m = 60;
+  VehicleConfig v;
+  v.callsign = "D1";
+  v.id = {11};
+  v.udp_port = 24561;
+  c.fleet.vehicles.push_back(v);
+  return c;
+}
+
+TEST(GcsAppE2E, DroneConnectsAndReceivesHeartbeatAndArmCommand) {
+  AppOptions o;
+  o.config = test_config("dev");
+  o.bind_host = "127.0.0.1";
+  auto app = GcsApp::create(std::move(o));
+  ASSERT_TRUE(app) << app.error().describe();
+  ASSERT_TRUE((*app)->start());
+  FakeUdpDrone drone(11, 24561);
+
+  bool connected = false;
+  for (int i = 0; i < 40 && !connected; ++i) {
+    drone.heartbeat();
+    std::this_thread::sleep_for(50ms);
+    const auto s = (*app)->snapshot();
+    connected = !s->vehicles.empty() && s->vehicles[0].telem->connected;
+  }
+  ASSERT_TRUE(connected);
+
+  auto r = (*app)->call([&] { return (*app)->commander().arm("D1", false, {"test", "", true}); });
+  ASSERT_TRUE(r);
+  ASSERT_TRUE(*r) << r->error().describe();
+
+  bool got_arm = false, got_gcs_hb = false;
+  for (int i = 0; i < 40 && !(got_arm && got_gcs_hb); ++i) {
+    std::this_thread::sleep_for(50ms);
+    for (const auto& m : drone.receive()) {
+      if (m.msgid == MAVLINK_MSG_ID_HEARTBEAT && m.sysid == 255) got_gcs_hb = true;
+      if (m.msgid == MAVLINK_MSG_ID_COMMAND_LONG &&
+          mavlink_msg_command_long_get_command(&m) == MAV_CMD_COMPONENT_ARM_DISARM) {
+        got_arm = true;
+        mavlink_message_t ack;
+        mavlink_msg_command_ack_pack(11, 1, &ack, MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_ACCEPTED, 0, 0, 255, 190);
+        drone.send(ack);
+      }
+    }
+    drone.heartbeat();
+  }
+  EXPECT_TRUE(got_arm);
+  EXPECT_TRUE(got_gcs_hb);
+
+  bool result = false;
+  for (int i = 0; i < 20 && !result; ++i) {
+    for (const auto& e : (*app)->events().last(200)) {
+      if (e.type == "CommandResult" && e.details.value("ok", false)) result = true;
+    }
+    std::this_thread::sleep_for(50ms);
+  }
+  EXPECT_TRUE(result);
+  auto dump = (*app)->call([&] { return (*app)->dump(); });
+  ASSERT_TRUE(dump);
+  EXPECT_TRUE((*dump)["comms"].contains("D1"));
+  (*app)->stop();
+}
+
+TEST(GcsAppE2E, BindConflictIsAStartError) {
+  asio::io_context io;
+  asio::ip::udp::socket blocker(io, asio::ip::udp::endpoint(asio::ip::make_address("127.0.0.1"), 24571));
+  AppOptions o;
+  o.config = test_config("dev");
+  o.config.fleet.vehicles[0].udp_port = 24571;
+  o.bind_host = "127.0.0.1";
+  auto app = GcsApp::create(std::move(o));
+  ASSERT_TRUE(app);
+  auto st = (*app)->start();
+  ASSERT_FALSE(st);
+  EXPECT_EQ(st.error().code, ErrorCode::kLinkDown);
+  EXPECT_NE(st.error().describe().find("cannot bind"), std::string::npos);
+}
+
+namespace {
+std::unique_ptr<GcsApp> started_app(uint16_t discovery_port = 0) {
+  AppOptions o;
+  o.config = test_config("dev");
+  o.bind_host = "127.0.0.1";
+  o.discovery_port = discovery_port;
+  auto app = GcsApp::create(std::move(o));
+  EXPECT_TRUE(app);
+  EXPECT_TRUE((*app)->start());
+  return std::move(*app);
+}
+VehicleConfig d2(uint16_t port = 24562) {
+  VehicleConfig v;
+  v.callsign = "D2";
+  v.id = {12};
+  v.udp_port = port;
+  v.band_m = 17;
+  return v;
+}
+template <class Pred>
+bool eventually(Pred p) {
+  for (int i = 0; i < 40; ++i) {
+    if (p()) return true;
+    std::this_thread::sleep_for(50ms);
+  }
+  return false;
+}
+}  // namespace
+
+TEST(GcsAppFleet, AddedVehicleConnectsAndGetsHeartbeats) {
+  auto app = started_app();
+
+  auto st = app->call([&] { return app->add_vehicle(d2(), "test"); });
+
+  ASSERT_TRUE(st && *st) << (st ? st->error().describe() : st.error().describe());
+  FakeUdpDrone drone(12, 24562);
+  EXPECT_TRUE(eventually([&] {
+    drone.heartbeat();
+    const auto s = app->snapshot();
+    return s->vehicles.size() == 2 && s->vehicles[1].telem->connected;
+  }));
+  EXPECT_TRUE(eventually([&] {
+    for (const auto& m : drone.receive()) if (m.msgid == MAVLINK_MSG_ID_HEARTBEAT && m.sysid == 255) return true;
+    return false;
+  }));
+  app->stop();
+}
+
+TEST(GcsAppFleet, AddRejectsDuplicatesAndBadFields) {
+  auto app = started_app();
+  auto dup_port = d2(24561);
+  auto bad_sysid = d2();
+  bad_sysid.id = {255};
+
+  auto r1 = app->call([&] { return app->add_vehicle(dup_port, "t"); });
+  auto r2 = app->call([&] { return app->add_vehicle(bad_sysid, "t"); });
+
+  EXPECT_EQ(r1->error().code, ErrorCode::kConflict);
+  EXPECT_EQ(r2->error().code, ErrorCode::kInvalidArgument);
+  app->stop();
+}
+
+TEST(GcsAppFleet, RemovedVehicleIsGoneAndCanBeRestoredOnlyAsItWas) {
+  auto app = started_app();
+  ASSERT_TRUE(*app->call([&] { return app->add_vehicle(d2(), "t"); }));
+
+  ASSERT_TRUE(*app->call([&] { return app->remove_vehicle("D2", false, "t"); }));
+  auto changed = app->call([&] { return app->add_vehicle(d2(24563), "t"); });
+  auto same = app->call([&] { return app->add_vehicle(d2(), "t"); });
+
+  EXPECT_EQ(changed->error().code, ErrorCode::kConflict);
+  EXPECT_TRUE(*same);
+  auto yaml = app->call([&] { return app->fleet_yaml(); });
+  EXPECT_NE(yaml->find("callsign: D2"), std::string::npos);
+  app->stop();
+}
+
+TEST(GcsAppFleet, ArmedVehicleIsNotRemovedWithoutForce) {
+  auto app = started_app();
+  FakeUdpDrone drone(11, 24561);
+  ASSERT_TRUE(eventually([&] {
+    drone.heartbeat(0, true);
+    const auto snap = app->snapshot();
+    return !snap->vehicles.empty() && snap->vehicles[0].telem->armed;
+  }));
+
+  auto r = app->call([&] { return app->remove_vehicle("D1", false, "t"); });
+  auto forced = app->call([&] { return app->remove_vehicle("D1", true, "t"); });
+
+  EXPECT_EQ(r->error().code, ErrorCode::kConflict);
+  EXPECT_TRUE(*forced);
+  app->stop();
+}
+
+TEST(GcsAppFleet, DiagnosticsExplainASilentVehicle) {
+  auto app = started_app();
+
+  auto d = app->call([&] { return app->diagnostics("D1"); });
+
+  ASSERT_TRUE(d && *d);
+  ASSERT_FALSE((**d)["hints"].empty());
+  EXPECT_NE((**d)["hints"][0].get<std::string>().find("nothing received"), std::string::npos);
+  app->stop();
+}
+
+TEST(GcsAppFleet, UnknownDroneOnDiscoveryPortIsListed) {
+  auto app = started_app(24599);
+  FakeUdpDrone stranger(42, 24599);
+
+  const bool seen = eventually([&] {
+    stranger.heartbeat();
+    auto l = app->call([&] { return app->discovered(); });
+    return l && l->size() == 1 && (*l)[0].sysid == 42;
+  });
+
+  EXPECT_TRUE(seen);
+  app->stop();
+}
+
+}  // namespace rs::app

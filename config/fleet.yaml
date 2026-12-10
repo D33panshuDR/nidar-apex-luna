@@ -1,0 +1,61 @@
+# Fleet definition (architecture_v2 doc 01 §2). Nothing about vehicles is hard-coded elsewhere.
+# SITL default location (CMAC, Canberra) until the venue is known.
+mission_origin: {lat: -35.363262, lon: 149.165237, alt_amsl_m: 584.0}
+
+gcs:
+  sysid: 255
+  compid: 190
+
+# 12 ft x 12 ft pad as a 3 x 3 grid; row 0 = north row, col 0 = west column, cell (1,1) = centre (kept free).
+pad:
+  center: {lat: -35.363262, lon: 149.165237}
+  cell_m: 1.22
+
+vehicles:
+  - {callsign: S1, sysid: 1,  role: scout,    udp_port: 14551, band_m: 30, pad_cell: [0, 1]}
+  - {callsign: S2, sysid: 2,  role: scout,    udp_port: 14552, band_m: 34, pad_cell: [2, 1]}
+  - callsign: D1
+    sysid: 11
+    role: delivery
+    udp_port: 14561
+    band_m: 14
+    pad_cell: [0, 0]
+    kits:
+      - {slot: 0, servo_channel: 9,  release_pwm: 1900, locked_pwm: 1100}
+      - {slot: 1, servo_channel: 10, release_pwm: 1900, locked_pwm: 1100}
+  - callsign: D2
+    sysid: 12
+    role: delivery
+    udp_port: 14562
+    band_m: 17
+    pad_cell: [0, 2]
+    kits:
+      - {slot: 0, servo_channel: 9,  release_pwm: 1900, locked_pwm: 1100}
+      - {slot: 1, servo_channel: 10, release_pwm: 1900, locked_pwm: 1100}
+  - callsign: D3
+    sysid: 13
+    role: delivery
+    udp_port: 14563
+    band_m: 20
+    pad_cell: [1, 0]
+    kits:
+      - {slot: 0, servo_channel: 9,  release_pwm: 1900, locked_pwm: 1100}
+      - {slot: 1, servo_channel: 10, release_pwm: 1900, locked_pwm: 1100}
+  - callsign: D4
+    sysid: 14
+    role: delivery
+    udp_port: 14564
+    band_m: 23
+    pad_cell: [1, 2]
+    kits:
+      - {slot: 0, servo_channel: 9,  release_pwm: 1900, locked_pwm: 1100}
+      - {slot: 1, servo_channel: 10, release_pwm: 1900, locked_pwm: 1100}
+  - callsign: D5
+    sysid: 15
+    role: delivery
+    udp_port: 14565
+    band_m: 26
+    pad_cell: [2, 0]
+    kits:
+      - {slot: 0, servo_channel: 9,  release_pwm: 1900, locked_pwm: 1100}
+      - {slot: 1, servo_channel: 10, release_pwm: 1900, locked_pwm: 1100}

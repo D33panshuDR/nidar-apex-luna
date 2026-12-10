@@ -1,0 +1,3 @@
+# Pick dependency versions that build with the declared rust-version (1.87) instead of the newest ones.
+[resolver]
+incompatible-rust-versions = "fallback"
