@@ -26,6 +26,8 @@ from .fc.mavlink import MavlinkFci
 from .geotag.survey import make_frame_source
 from .link import BridgeLink, GcsLink, RouterLink
 from .store import StateStore
+from .stream.pipeline import build_commands, stream_port
+from .stream.streamer import Streamer, popen_spawner
 
 logger = logging.getLogger("rs_air")
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         vehicle = fleet.by_callsign(args.callsign)
         cfg = load_air(args.air_config or args.config)
         gcs = _split_hostport(args.gcs) if args.gcs else None
+        stream_host = cfg.stream.host or (gcs[0] if gcs else "")
+        if cfg.stream.enabled and not stream_host:
+            raise ConfigError("stream.enabled needs stream.host (the GCS address) in router mode")
     except ConfigError as err:
         logger.error("configuration error", extra={"error": str(err)})
         return 2
@@ -70,6 +75,11 @@ def main(argv: list[str] | None = None) -> int:
     agent = Agent(vehicle, cfg, frame, fci, link, store, time.monotonic, time.time,
                   frame_source=make_frame_source(cfg, frame, time.monotonic) if vehicle.role == "scout" else None,
                   hardware=make_delivery_hardware(cfg.delivery, vehicle.kits, fci) if vehicle.role == "delivery" else None)
+    streamer: Streamer | None = None
+    if cfg.stream.enabled:
+        port = stream_port(cfg.stream, vehicle.sysid)
+        streamer = Streamer(build_commands(cfg.stream, stream_host, port),
+                            popen_spawner(args.log_dir / f"stream-{args.callsign}.ffmpeg.log"), f"{stream_host}:{port}")
     stop = False
 
     def _stop(*_: object) -> None:
@@ -84,10 +94,15 @@ def main(argv: list[str] | None = None) -> int:
         while not stop:
             t0 = time.monotonic()
             agent.tick()
+            if streamer is not None:
+                streamer.tick(t0)
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
     except Exception:
         logger.exception("rs_air crashed")
         return 1
+    finally:
+        if streamer is not None:
+            streamer.stop()
     logger.info("stopped")
     return 0
 

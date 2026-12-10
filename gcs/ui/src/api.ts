@@ -1,6 +1,6 @@
 // Typed wrappers around the Tauri backend (a gRPC client of rs_core). Nothing here blocks: every call is a
 // promise with a hard deadline enforced in Rust.
-import { invoke } from "@tauri-apps/api/core";
+import { type Channel, invoke } from "@tauri-apps/api/core";
 
 export interface Telemetry {
   callsign: string; sysid: number; connected: boolean; link_state: string; mode: string; armed: boolean;
@@ -86,6 +86,12 @@ export const ROUTE_END = ["hold", "RTL", "land"];
 
 export const MODULE_HEALTH: Array<[number, string]> = [[1, "FC link"], [2, "GCS heard"], [4, "detector"], [8, "payload"], [16, "LoRa"]];
 
+/** Receiver state for one drone's video (Rust `stream::StreamStats`). */
+export interface StreamStats {
+  callsign: string; port: number; state: "waiting" | "live" | "stalled" | "error"; rx_kbps: number; fps: number;
+  last_packet_age_s: number | null; source: string | null; error: string | null;
+}
+
 export const api = {
   vehicle: (cmd: VehicleCmd) => invoke<Ack>("vehicle_command", { cmd }),
   mission: (kind: MissionCmdKind) => invoke<Ack>("mission_command", { kind }),
@@ -102,6 +108,11 @@ export const api = {
     invoke<Ack>("goto_group", { req }),
   route: (kind: RouteCmdKind, route_id: number) => invoke<Ack>("route_command", { cmd: { kind, route_id } }),
   target: (cmd: TargetCmd) => invoke<Ack & { task_id?: number }>("target_command", { cmd }),
+  /** Listen for one drone's video; each JPEG frame arrives on `onFrame`. Resolves to the UDP port. */
+  streamOpen: (callsign: string, sysid: number, maxHeight: number, fps: number, onFrame: Channel<ArrayBuffer>) =>
+    invoke<number>("stream_open", { callsign, sysid, maxHeight, fps, onFrame }),
+  streamClose: (callsign: string) => invoke<void>("stream_close", { callsign }),
+  streamStats: () => invoke<StreamStats[]>("stream_stats"),
   setCoreAddr: (addr: string) => invoke<void>("set_core_addr", { addr }),
   coreAddr: () => invoke<string>("core_addr"),
   ready: () => invoke<void>("ui_ready"),

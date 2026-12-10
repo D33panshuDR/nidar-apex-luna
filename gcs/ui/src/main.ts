@@ -8,6 +8,7 @@ import { api, describeError, MODULE_HEALTH, type Ack, type Board, type Connectio
   type MissionInfo, ROUTE_END, type Route, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
 import { FleetMap, type MapTarget } from "./map";
+import { StreamsView } from "./streams";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { cls?: string } = {},
@@ -807,7 +808,25 @@ await listen<Board>("board", ({ payload }) => {
   }
   scheduleRender();
 });
-await listen<VehicleInfo[]>("fleet", ({ payload }) => { fleetInfo = payload; });
+// ------------------------------------------------------------------------------------------ tabs
+const streams = new StreamsView($("#streams-view"), (msg) => toast(msg, "bad"));
+function showTab(tab: string): void {
+  for (const b of document.querySelectorAll<HTMLButtonElement>(".tab")) {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+  $("#layout").classList.toggle("hidden", tab !== "ops");
+  $("#streams-view").classList.toggle("hidden", tab !== "streams");
+  if (tab === "streams") streams.show();
+  else {
+    streams.hide();
+    renderMap();
+  }
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>(".tab")) b.addEventListener("click", () => showTab(b.dataset.tab ?? "ops"));
+
+await listen<VehicleInfo[]>("fleet", ({ payload }) => { fleetInfo = payload; streams.setFleet(payload); });
 let routesSig = "";
 await listen<Route[]>("routes", ({ payload }) => {
   routes = payload;

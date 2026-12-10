@@ -72,6 +72,8 @@ Geotagging (camera driver, detector, projection, fusion): [docs/how-to/work-on-g
 
 Delivery (kit sensors, release mechanism, drop-zone check, dispatch): [docs/how-to/work-on-delivery.md](docs/how-to/work-on-delivery.md).
 
+Live video from the drones, the Streams tab, and a demo with a test video (`pixi run fetch-test-video`, `pixi run stream-demo`): [docs/how-to/work-on-streaming.md](docs/how-to/work-on-streaming.md).
+
 ## Tests and checks
 
 | Command | Runs |
@@ -81,6 +83,8 @@ Delivery (kit sensors, release mechanism, drop-zone check, dispatch): [docs/how-
 | `pixi run typecheck` | mypy |
 | `pixi run ui-check` | TypeScript type check (`gcs/ui`, after `npm ci`) |
 | `pixi run ui-lint` | `cargo clippy -D warnings` for the Tauri backend |
+| `pixi run ui-test` | Rust unit tests of the Tauri backend |
+| `pixi run ui-test-video` | The video receiver's tests, including one that streams through real ffmpeg (needs ffmpeg) |
 
 ## Configuration
 
@@ -94,6 +98,7 @@ Delivery (kit sensors, release mechanism, drop-zone check, dispatch): [docs/how-
 | `rs_core --discovery-port` | int | `14550` | UDP port that lists drones not in the fleet (0 = off) |
 | `RS_ARDUPILOT` | env | none | ArduPilot tree for SITL |
 | `RS_CORE_ADDR` | env | `127.0.0.1:50051` | gRPC address used by the UI and `rsctl` |
+| `RS_VIDEO_BASE_PORT` | env | `5600` | The UI receives each drone's video on this port + sysid ([streaming guide](docs/how-to/work-on-streaming.md)) |
 | `PIXI_CACHE_DIR` | env | pixi default | Optional: keep the pixi package cache on the project disk |
 
 The old code and design documents are in `../legacy/`, read-only.

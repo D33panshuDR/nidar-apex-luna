@@ -126,3 +126,29 @@ pre.yaml { max-height: 50vh; overflow: auto; background: #0c1117; padding: 6px; 
 .route.todo { stroke-dasharray: 6 4; opacity: .9; }
 .route-next { fill: none; stroke-width: 2; }
 .route-box { display: flex; flex-direction: column; gap: 6px; }
+
+/* Top tabs */
+.tabs { display: flex; gap: 2px; margin: 0 8px; background: #0d1219; border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+.tab { font: inherit; color: var(--muted); background: transparent; border: 0; border-radius: 6px; padding: 5px 14px; cursor: pointer; }
+.tab:hover { color: var(--text); }
+.tab.active { background: #1f2937; color: var(--text); font-weight: 600; }
+
+/* Streams tab: the grid fills the window; tiles keep 16:9 pictures letterboxed inside */
+#streams-view { display: flex; flex-direction: column; gap: 8px; padding: 10px; height: calc(100% - 52px); }
+.streams-bar { display: flex; align-items: center; gap: 10px; }
+.card-title-text { font-weight: 600; }
+#streams-grid { flex: 1; min-height: 0; display: grid; gap: 8px; }
+.streams-empty { place-self: center; }
+.stream-tile { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+.stream-tile:hover { border-color: #3b4a60; }
+.stream-tile.focused { border-color: var(--info); }
+.stream-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+.stream-name { font-weight: 700; }
+.stream-view { position: relative; flex: 1; min-height: 0; background: #05080c; }
+.stream-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.stream-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; text-align: center; padding: 8px; }
+.stream-stats { padding: 3px 8px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stream-badge { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; color: var(--muted); }
+.stream-badge.live { border-color: var(--ok); color: var(--ok); }
+.stream-badge.stalled { border-color: var(--warn); color: var(--warn); }
+.stream-badge.error { border-color: var(--bad); color: var(--bad); }

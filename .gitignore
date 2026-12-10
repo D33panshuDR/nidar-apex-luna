@@ -14,3 +14,5 @@ gcs/ui/src-tauri/target/
 # generated code
 py/rs/
 shared/py/rs_common/dialect/
+# test media (pixi run fetch-test-video)
+sim/media/

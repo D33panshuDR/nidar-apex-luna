@@ -15,6 +15,10 @@
           <div class="brand-team">Team Apex Luna · Moonlab</div>
         </div>
       </div>
+      <nav class="tabs" role="tablist" aria-label="Views">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="ops">Operations</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="streams">Streams</button>
+      </nav>
       <button id="conn" class="pill" title="Click to change the rs_core address">connecting…</button>
       <span id="profile" class="pill muted">profile ?</span>
       <span id="mission" class="pill muted">mission ?</span>
@@ -96,6 +100,21 @@
           <div id="dev-body"></div>
         </details>
       </section>
+    </main>
+
+    <main id="streams-view" class="hidden" role="tabpanel" aria-label="Video streams">
+      <div class="streams-bar">
+        <span class="card-title-text">Video</span>
+        <span class="muted small" id="streams-summary"></span>
+        <div class="spacer"></div>
+        <span class="muted small">Click a picture to show that drone alone.</span>
+        <label class="small">Show
+          <select id="streams-filter" title="Which drones to show">
+            <option value="all">all drones</option><option value="scout">scouts</option><option value="delivery">delivery</option>
+          </select>
+        </label>
+      </div>
+      <div id="streams-grid"></div>
     </main>
 
     <div id="toasts" aria-live="polite"></div>

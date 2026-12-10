@@ -14,6 +14,8 @@ use tokio::sync::{watch, RwLock};
 use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
 
+pub mod stream;
+
 pub mod pb {
     tonic::include_proto!("rs.v1");
 }
@@ -600,6 +602,7 @@ pub fn run() {
     });
     tauri::Builder::default()
         .manage(core)
+        .manage(Arc::new(stream::StreamHub::from_env()))
         .setup(|app| {
             let handle = app.handle().clone();
             let core = app.state::<Arc<Core>>().inner().clone();
@@ -624,7 +627,10 @@ pub fn run() {
             set_core_addr,
             core_addr,
             ui_log,
-            ui_ready
+            ui_ready,
+            stream::stream_open,
+            stream::stream_close,
+            stream::stream_stats
         ])
         .run(tauri::generate_context!())
         .expect("error while running RescueSwarm GCS UI");

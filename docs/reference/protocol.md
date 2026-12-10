@@ -1,12 +1,13 @@
 # Protocols
 
-There are three links, each with one job:
+There are four links, each with one job:
 
 | Link | Between | Carries |
 |---|---|---|
 | **MAVLink over IP** (UniFi mesh Wi-Fi) | each drone ↔ `rs_core` | ArduPilot MAVLink plus the `RS_*` dialect below. This is the main link. |
 | **gRPC `rs.v1`** (localhost or LAN) | `rs_core` ↔ UI, `rs_mission`, `rsctl` | Commands, telemetry, events, fleet admin, targets and deliveries |
-| **LoRa** | each drone ↔ GCS LoRa node | Backup link: a fixed message set plus a heartbeat. *Not built yet*; see the end of this page. |
+| **LoRa** | each drone ↔ GCS LoRa node | Backup link: a fixed message set plus a heartbeat. *Not built yet*; see section 3. |
+| **Video over UDP** (same mesh) | each streaming drone → GCS UI | H.264 in MPEG-TS, one port per drone; see section 4. |
 
 ## 1. MAVLink: the `rescueswarm` dialect
 
@@ -115,3 +116,11 @@ Each of these is also recorded in `events.db` and `core.jsonl`:
   - The codec and shared test vectors: `uav/rs_air/lora/` (Python) and a core adapter (C++).
   - A simulated LoRa adapter for SITL tests.
   - The Tarang hardware driver, which stays a stub until bench tests.
+
+## 4. Video: H.264 in MPEG-TS over UDP
+
+- **Direction:** drone → GCS, one UDP stream per drone, outside MAVLink.
+- **Port:** `base_port + sysid` on the GCS. `base_port` is `stream.base_port` in the drone's `air.yaml` and `RS_VIDEO_BASE_PORT` on the GCS, both 5600 by default.
+- **Payload:** MPEG-TS packets (188 bytes, 7 per datagram: `pkt_size=1316`) carrying H.264 baseline, no B-frames, a keyframe every second, no audio.
+- **Defaults:** 640×360, 15 fps, 500 kbit/s (`stream:` settings).
+- **No handshake:** the drone sends whether or not the GCS listens. Details: [work-on-streaming.md](../how-to/work-on-streaming.md).

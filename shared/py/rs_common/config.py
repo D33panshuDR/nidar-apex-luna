@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .geo import LatLon
 
@@ -166,10 +166,33 @@ class DeliveryConfig(_Strict):
     drop_zone_check: Literal["none", "stub"] = "none"    # none = always clear
 
 
+class StreamConfig(_Strict):
+    """Live video to the GCS (docs/how-to/work-on-streaming.md). H.264 in MPEG-TS over UDP, sent by ffmpeg."""
+
+    enabled: bool = False
+    source: Literal["test", "file", "v4l2", "rpicam"] = "test"   # test = generated pattern, no camera needed
+    file: str = ""                     # source=file: video played in a loop
+    device: str = "/dev/video0"        # source=v4l2: USB camera
+    width_px: int = Field(640, ge=160, le=1920, multiple_of=2)
+    height_px: int = Field(360, ge=120, le=1080, multiple_of=2)
+    fps: int = Field(15, ge=1, le=30)
+    bitrate_kbps: int = Field(500, ge=100, le=8000)
+    encoder: Literal["libx264", "h264_v4l2m2m"] = "libx264"     # h264_v4l2m2m = Pi 4 hardware encoder
+    host: str = Field("", pattern=r"^[A-Za-z0-9.\-:]*$")      # GCS address; empty = host of --gcs
+    base_port: int = Field(5600, ge=1024, le=65000)            # sends to base_port + sysid
+
+    @model_validator(mode="after")
+    def _file_needs_path(self) -> StreamConfig:
+        if self.source == "file" and not self.file:
+            raise ValueError("stream.source 'file' needs stream.file")
+        return self
+
+
 class AirConfig(_Strict):
     camera: CameraConfig = CameraConfig()
     survey: SurveyConfig = SurveyConfig()
     delivery: DeliveryConfig = DeliveryConfig()
+    stream: StreamConfig = StreamConfig()
     tick_hz: float = Field(20.0, gt=1, le=100)
     status_hz: float = Field(1.0, gt=0.1, le=10)
 

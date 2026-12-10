@@ -26,7 +26,7 @@ This guide covers flying NIDAR swarm with real drones on a real field: setting u
      - GCS `192.168.10.2`
      - S1 `192.168.10.21`
      - D1 `192.168.10.31`
-2. **GCS firewall.** Allow inbound UDP on every drone's `udp_port` (`14551`… in `fleet.yaml`) and on the discovery port `14550`.
+2. **GCS firewall.** Allow inbound UDP on every drone's `udp_port` (`14551`… in `fleet.yaml`) and on the discovery port `14550`. For video, also allow `5600 + sysid` for each streaming drone ([work-on-streaming.md](work-on-streaming.md)).
 3. **Site configuration.** Copy the config folder once per site and commit it:
 
    ```bash

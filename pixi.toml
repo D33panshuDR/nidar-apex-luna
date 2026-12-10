@@ -86,6 +86,9 @@ fly-demo = { cmd = "python sim/p1_fly_fleet.py", env = { PYTHONPATH = "py" } }
 e2e = { cmd = "python sim/run_e2e.py", env = { PYTHONPATH = "py:shared/py:uav:gcs/mission" } }
 sim-routes = { cmd = "python sim/run_routes.py", env = { PYTHONPATH = "py:shared/py:gcs/planning" }, depends-on = ["build"] }
 rsctl = { cmd = "python -m rsctl", env = { PYTHONPATH = "py" } }
+stream = { cmd = "python -m rs_air.stream", env = { PYTHONPATH = "py:shared/py:uav" } }
+stream-demo = "python sim/stream_demo.py"
+fetch-test-video = "mkdir -p sim/media && curl -fL --max-time 120 -o sim/media/test.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_2MB.mp4"
 
 # --- Tauri UI. GDK_BACKEND / WEBKIT_DISABLE_DMABUF_RENDERER work around WebKitGTK rendering a blank window on
 # Wayland/NVIDIA (DMA-BUF). PKG_CONFIG_PATH lets the env's pkg-config find the system GTK/WebKit libraries. ---
@@ -94,6 +97,9 @@ ui = { cmd = "./src-tauri/target/release/rescueswarm-gcs-ui", cwd = "gcs/ui", en
 ui-dev = { cmd = "npx tauri dev", cwd = "gcs/ui", env = { GDK_BACKEND = "x11", WEBKIT_DISABLE_DMABUF_RENDERER = "1", PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
 ui-check = { cmd = "npx tsc --noEmit", cwd = "gcs/ui" }
 ui-lint = { cmd = "cargo clippy --all-targets -- -D warnings", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+# Rust unit tests of the UI backend; ui-test-video also runs the receiver test that needs ffmpeg on PATH.
+ui-test = { cmd = "cargo test --lib", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+ui-test-video = { cmd = "cargo test --lib stream -- --include-ignored", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
 
 [activation.env]
 PYTHONNOUSERSITE = "1"
