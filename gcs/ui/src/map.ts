@@ -4,7 +4,10 @@ import type { Route, DeliveryTask, Target, Telemetry } from "./api";
 
 const R = 6378137;
 const SVG = "http://www.w3.org/2000/svg";
-const PALETTE = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#ff7b72", "#39c5cf", "#f778ba", "#e3b341"];
+// Vehicle identity colors. They avoid the status hues (green/amber/red in styles.css) so a drone's own color
+// is never read as a warning. Keep in step with the tokens there.
+const PALETTE = ["#7fb0ea", "#5ec6be", "#c4a2f0", "#e890b6", "#d6c278", "#a9cf86", "#ee9f72", "#b9c3cc"];
+const INK = { faint: "#545c64", ringLabel: "#4a525a", accent: "#6f9fd8", task: "#a98be0" };
 
 export interface LatLon { lat: number; lon: number }
 /** A pending goto: `vehicle` is a callsign or a group label such as "group S1,D2". */
@@ -13,7 +16,7 @@ export interface MapTarget { vehicle: string; lat: number; lon: number }
 export interface MapOverlay { targets: Target[]; tasks: DeliveryTask[]; routes: Route[] }
 
 const TARGET_COLORS: Record<string, string> = {
-  CANDIDATE: "#d29922", CONFIRMED: "#ff7b72", TASKED: "#bc8cff", DELIVERED: "#3fb950", FAILED: "#8796a8", REJECTED: "#5b6b80",
+  CANDIDATE: "#e5a33b", CONFIRMED: "#f0564a", TASKED: "#a98be0", DELIVERED: "#6fbf73", FAILED: "#7d858d", REJECTED: "#545c64",
 };
 
 export class FleetMap {
@@ -117,11 +120,13 @@ export class FleetMap {
     const step = [5, 10, 20, 25, 50, 100, 200, 500].find((s) => maxR / s <= 5) ?? 1000;
     for (let r = step; r <= maxR * 1.5; r += step) {
       this.el("circle", { class: "ring", cx: this.cx, cy: this.cy, r: r * this.scale });
-      this.text(this.cx + r * this.scale + 3, this.cy - 3, `${r} m`, "#3d4b5f");
+      // Label each ring on the lower-right diagonal, away from the axes where vehicles cluster.
+      const d = r * this.scale * Math.SQRT1_2;
+      this.text(this.cx + d + 3, this.cy + d - 3, `${r} m`, INK.ringLabel);
     }
     this.el("line", { class: "axis", x1: 0, y1: this.cy, x2: w, y2: this.cy });
     this.el("line", { class: "axis", x1: this.cx, y1: 0, x2: this.cx, y2: h });
-    this.text(this.cx + 4, 14, "N", "#5b6b80");
+    this.text(this.cx + 4, 14, "N", INK.faint);
 
     // Routes (behind everything else): flown legs solid, the rest dashed, next waypoint ringed.
     for (const r of overlay.routes) {
@@ -143,7 +148,7 @@ export class FleetMap {
     // Targets (behind the vehicles) and active delivery tasks (drone -> drop point).
     for (const t of overlay.targets) {
       const [e, n] = this.toEnu(t.lat_deg, t.lon_deg);
-      const col = TARGET_COLORS[t.status] ?? "#d29922";
+      const col = TARGET_COLORS[t.status] ?? "#e5a33b";
       const g = this.el("g", { class: `tgt${t.id === selectedTarget ? " sel" : ""}`, "data-tid": t.id });
       const ring = document.createElementNS(SVG, "circle");
       ring.setAttribute("cx", String(X(e)));
@@ -169,7 +174,7 @@ export class FleetMap {
         const [ve, vn] = this.toEnu(v.lat_deg, v.lon_deg);
         this.el("line", { class: "task-line", x1: X(ve), y1: Y(vn), x2: X(e), y2: Y(n) });
       }
-      this.text(X(e) + 8, Y(n) - 6, `task ${k.task_id} ${k.vehicle} ${k.phase.toLowerCase()}`, "#bc8cff");
+      this.text(X(e) + 8, Y(n) - 6, `task ${k.task_id} ${k.vehicle} ${k.phase.toLowerCase()}`, INK.task);
     }
 
     for (const v of located) {
@@ -193,7 +198,7 @@ export class FleetMap {
         "data-id": v.callsign,
         transform: `translate(${X(e)},${Y(n)}) rotate(${v.heading_deg})`,
       });
-      const fill = !v.connected ? "#5b6b80" : v.armed ? col : "none";
+      const fill = !v.connected ? INK.faint : v.armed ? col : "none";
       const tri = document.createElementNS(SVG, "polygon");
       tri.setAttribute("points", "0,-11 7,8 0,4 -7,8");
       tri.setAttribute("fill", fill);
@@ -210,7 +215,7 @@ export class FleetMap {
     if (target) {
       const [e, n] = this.toEnu(target.lat, target.lon);
       this.el("circle", { class: "target", cx: X(e), cy: Y(n), r: 9 });
-      this.text(X(e) + 12, Y(n) + 14, `goto ${target.vehicle}`, "#e5642a");
+      this.text(X(e) + 12, Y(n) + 14, `goto ${target.vehicle}`, INK.accent);
     }
   }
 
