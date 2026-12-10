@@ -86,6 +86,10 @@ export const ROUTE_END = ["hold", "RTL", "land"];
 
 export const MODULE_HEALTH: Array<[number, string]> = [[1, "FC link"], [2, "GCS heard"], [4, "detector"], [8, "payload"], [16, "LoRa"]];
 
+/** One MAVLink console output line (Rust `console::ConsoleLine`). END closes the run; its text is the reason
+ *  when the call broke off (empty when rs_core finished it). */
+export interface ConsoleLine { kind: "INFO" | "RESULT" | "ERROR" | "MESSAGE" | "END"; text: string; ts_unix_ms: number }
+
 /** Receiver state for one drone's video (Rust `stream::StreamStats`). */
 export interface StreamStats {
   callsign: string; port: number; state: "waiting" | "live" | "stalled" | "error"; rx_kbps: number; fps: number;
@@ -113,6 +117,11 @@ export const api = {
     invoke<number>("stream_open", { callsign, sysid, maxHeight, fps, onFrame }),
   streamClose: (callsign: string) => invoke<void>("stream_close", { callsign }),
   streamStats: () => invoke<StreamStats[]>("stream_stats"),
+  /** Run one console line (grammar: `help`) on a drone. Resolves to a run id for `consoleStop`. */
+  consoleRun: (vehicle: string, line: string, confirmed: boolean, onOutput: Channel<ConsoleLine>) =>
+    invoke<number>("console_run", { vehicle, line, confirmed, onOutput }),
+  /** Stop a console run (e.g. `watch`). Resolves to false if it had already ended. */
+  consoleStop: (id: number) => invoke<boolean>("console_stop", { id }),
   setCoreAddr: (addr: string) => invoke<void>("set_core_addr", { addr }),
   coreAddr: () => invoke<string>("core_addr"),
   ready: () => invoke<void>("ui_ready"),

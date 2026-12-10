@@ -10,7 +10,15 @@ add_custom_command(
   DEPENDS ${RS_MAVLINK_XML}
   COMMENT "mavgen: rescueswarm dialect"
   VERBATIM)
-add_custom_target(rs_mavlink_gen DEPENDS "${RS_MAVLINK_OUT}/rescueswarm/mavlink.h")
+# MAV_CMD name strings (mavgen's C output has the numbers only), for the console.
+add_custom_command(
+  OUTPUT "${RS_MAVLINK_OUT}/rs_mav_cmd_names.hpp"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/../../tools/gen_mav_cmd_names.py"
+          "${RS_MAVLINK_DEFS}/rescueswarm.xml" "${RS_MAVLINK_OUT}/rs_mav_cmd_names.hpp"
+  DEPENDS ${RS_MAVLINK_XML} "${CMAKE_SOURCE_DIR}/../../tools/gen_mav_cmd_names.py"
+  COMMENT "MAV_CMD name table"
+  VERBATIM)
+add_custom_target(rs_mavlink_gen DEPENDS "${RS_MAVLINK_OUT}/rescueswarm/mavlink.h" "${RS_MAVLINK_OUT}/rs_mav_cmd_names.hpp")
 
 add_library(rs_mavlink_headers INTERFACE)
 add_dependencies(rs_mavlink_headers rs_mavlink_gen)

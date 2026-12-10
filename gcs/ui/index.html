@@ -18,6 +18,7 @@
       <nav class="tabs" role="tablist" aria-label="Views">
         <button class="tab active" role="tab" aria-selected="true" data-tab="ops">Operations</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="streams">Streams</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="console">Console</button>
       </nav>
       <button id="conn" class="pill" title="Click to change the rs_core address">connecting…</button>
       <span id="profile" class="pill muted">profile ?</span>
@@ -115,6 +116,23 @@
         </label>
       </div>
       <div id="streams-grid"></div>
+    </main>
+
+    <main id="console-view" class="hidden" role="tabpanel" aria-label="MAVLink console">
+      <div class="streams-bar">
+        <span class="card-title-text">MAVLink console</span>
+        <label class="small">Drone <select id="console-vehicle" title="The drone commands go to"></select></label>
+        <div class="spacer"></div>
+        <span class="muted small">Commands go through the same checks and audit log as the buttons.</span>
+        <button id="console-clear" class="btn" type="button">Clear</button>
+      </div>
+      <div id="console-out" role="log" aria-live="polite"></div>
+      <form id="console-form" class="console-form">
+        <input id="console-input" autocomplete="off" spellcheck="false" maxlength="512"
+               placeholder="e.g. mode GUIDED, long DO_SET_SERVO 9 1900, watch ATTITUDE --rate 5" aria-label="Console command">
+        <button id="console-run" class="btn" type="submit">Run</button>
+        <button id="console-stop" class="btn" type="button" title="Stop the running command (Esc)">Stop</button>
+      </form>
     </main>
 
     <div id="toasts" aria-live="polite"></div>

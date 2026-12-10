@@ -82,6 +82,7 @@ The wire values are mirrored in `shared/py/rs_common/protocol.py` and `gcs/core/
 | `MissionService` | Abort (hold all, land all), recall all, mission state, state dump. |
 | `EventService` | A stream of every event, with replay. |
 | `DevService` | Fault injection, failsafe injection and log levels. Only available in the `dev` and `sitl` profiles. |
+| `ConsoleService` | **Run**: one MAVLink console line for one drone (`mode GUIDED`, `long DO_SET_SERVO 9 1900`, `watch ATTITUDE`), with the output streamed back as `ConsoleOutput` lines ending in one RESULT or ERROR. It goes through the same policy and audit as the commands above. Raw `MAV_CMD`s (`long`, `request`, `rate`) need the `dev` or `sitl` profile. See [use-the-mavlink-console.md](../how-to/use-the-mavlink-console.md). |
 
 Commands return a `CommandAck` straight away. A business error comes back as `accepted=false` with a typed `ErrorInfo`, not as a gRPC error. The outcome of a command arrives later as an event carrying the same correlation id.
 

@@ -1,0 +1,33 @@
+syntax = "proto3";
+package rs.v1;
+
+import "rs/v1/common.proto";
+
+// MAVLink console: one text command for one drone, results streamed back (docs/how-to/use-the-mavlink-console.md).
+// Commands go through the same policy and audit as the typed RPCs; raw MAV_CMDs (long, request, rate) need a
+// profile with the developer service. `watch` streams until the client cancels the call or `--for` elapses.
+
+message ConsoleRequest {
+  string vehicle = 1;   // callsign; may be empty for `help`
+  string line = 2;      // e.g. "mode GUIDED", "long DO_SET_SERVO 9 1900", "watch ATTITUDE --rate 5"
+  bool confirmed = 3;   // the operator confirmed this intervention (required where the profile asks for it)
+}
+
+enum ConsoleKind {
+  CONSOLE_KIND_UNSPECIFIED = 0;
+  CONSOLE_INFO = 1;      // progress: command sent, intermediate results, help text
+  CONSOLE_RESULT = 2;    // the command finished successfully (last line)
+  CONSOLE_ERROR = 3;     // the command was refused or failed (last line)
+  CONSOLE_MESSAGE = 4;   // a watched MAVLink message
+}
+
+message ConsoleOutput {
+  ConsoleKind kind = 1;
+  string text = 2;
+  int64 ts_unix_ms = 3;
+  ErrorInfo error = 4;   // set with CONSOLE_ERROR when the core refused the command
+}
+
+service ConsoleService {
+  rpc Run(ConsoleRequest) returns (stream ConsoleOutput);
+}

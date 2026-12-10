@@ -70,6 +70,8 @@ Without `--via-air`, each SITL sends straight to `rs_core`. You can then fly the
 
 ## Useful `rsctl` commands
 
+For a MAVLink command line to one drone, see [use-the-mavlink-console.md](use-the-mavlink-console.md) (`pixi run rsctl console S1`).
+
 ```bash
 pixi run rsctl board
 ```

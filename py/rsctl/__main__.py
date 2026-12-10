@@ -26,6 +26,7 @@ import time
 import grpc
 from rs.v1 import routes_pb2
 
+from . import console as console_cli
 from .client import CommandRejected, Gcs, OutcomeTimeout
 
 
@@ -117,6 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--dir", default="both", choices=["both", "uplink_only", "downlink_only"])
     f.add_argument("--for", dest="duration", type=float, default=30); f.add_argument("--clear", action="store_true")
 
+    c = sub.add_parser("console", help="MAVLink command line for one drone (type 'help' inside)")
+    c.add_argument("vehicle")
+    c.add_argument("-c", dest="lines", action="append", default=[], metavar="LINE",
+                   help="run LINE and exit (repeatable; stops at the first failure)")
     c = sub.add_parser("cmd", help="raw COMMAND_LONG (dev)"); c.add_argument("vehicle"); c.add_argument("command", type=int)
     c.add_argument("params", nargs="*", type=float); c.add_argument("--wait", action="store_true")
     a = sub.add_parser("add", help="add a drone to the running core")
@@ -173,6 +178,12 @@ def run(args) -> int:
         print(f"{s.state} profile={s.profile} uptime={s.uptime_s:.0f}s")
     elif c == "dump":
         print(json.dumps(g.dump(), indent=2))
+    elif c == "console":
+        try:
+            import readline  # noqa: F401  (line editing and history for input())
+        except ImportError:
+            pass
+        return console_cli.main(g, args.vehicle, args.lines, input, print)
     elif c in ("arm", "disarm"):
         _print_ack(getattr(g, c)(args.vehicle, args.force, wait=args.wait), args.json)
     elif c == "mode":

@@ -10,7 +10,7 @@ fn main() {
         }
     }
     let proto_dir = root.join("protocol/proto");
-    let files: Vec<PathBuf> = ["common", "vehicle", "fleet", "mission", "events", "dev", "targets", "routes"]
+    let files: Vec<PathBuf> = ["common", "vehicle", "fleet", "mission", "events", "dev", "targets", "routes", "console"]
         .iter()
         .map(|n| proto_dir.join(format!("rs/v1/{n}.proto")))
         .collect();

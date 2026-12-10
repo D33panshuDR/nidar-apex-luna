@@ -76,3 +76,59 @@ TEST(MavlinkUtil, DeliveryStatusAndModuleStatusRoundTrip) {
 }
 
 }  // namespace rs::mav
+
+namespace rs::mav {
+
+TEST(MavlinkUtil, CommandByNameAcceptsFullShortAndNumericForms) {
+  EXPECT_EQ(command_by_name("MAV_CMD_DO_SET_SERVO"), MAV_CMD_DO_SET_SERVO);
+  EXPECT_EQ(command_by_name("do_set_servo"), MAV_CMD_DO_SET_SERVO);
+  EXPECT_EQ(command_by_name("183"), 183);
+  EXPECT_EQ(command_by_name("REQUEST_MESSAGE"), MAV_CMD_REQUEST_MESSAGE);
+}
+
+TEST(MavlinkUtil, CommandByNameRejectsUnknownAndOutOfRange) {
+  EXPECT_FALSE(command_by_name("NOT_A_COMMAND"));
+  EXPECT_FALSE(command_by_name("65536"));
+  EXPECT_FALSE(command_by_name("-1"));
+  EXPECT_FALSE(command_by_name(""));
+}
+
+TEST(MavlinkUtil, CommandFullNameFallsBackToTheNumber) {
+  EXPECT_EQ(command_full_name(MAV_CMD_COMPONENT_ARM_DISARM), "MAV_CMD_COMPONENT_ARM_DISARM");
+  EXPECT_EQ(command_full_name(65000), "CMD_65000");
+}
+
+TEST(MavlinkUtil, ToTextPrintsEveryFieldByName) {
+  mavlink_message_t m;
+  mavlink_msg_attitude_pack(1, 1, &m, 1234, 0.5F, -0.25F, 1.0F, 0, 0, 0);
+
+  EXPECT_EQ(to_text(m), "ATTITUDE {time_boot_ms: 1234, roll: 0.5, pitch: -0.25, yaw: 1, rollspeed: 0, pitchspeed: 0, yawspeed: 0}");
+}
+
+TEST(MavlinkUtil, ToTextPrintsCharArraysAsStringsAndRestoresTrimmedZeros) {
+  mavlink_message_t m;
+  mavlink_msg_param_value_pack(1, 1, &m, "WPNAV_SPEED", 500.0F, MAV_PARAM_TYPE_REAL32, 900, 0);
+
+  EXPECT_EQ(to_text(m), "PARAM_VALUE {param_id: \"WPNAV_SPEED\", param_value: 500, param_type: 9, param_count: 900, param_index: 0}");
+}
+
+TEST(MavlinkUtil, ToTextPrintsNumericArrays) {
+  mavlink_message_t m;
+  std::array<float, 58> data{};
+  data[0] = 1.5F;
+  data[1] = -2.0F;
+  mavlink_msg_debug_float_array_pack(1, 1, &m, 7, "x", 3, data.data());
+
+  EXPECT_TRUE(to_text(m).starts_with("DEBUG_FLOAT_ARRAY {time_usec: 7, name: \"x\", array_id: 3, data: [1.5, -2, 0,"))
+      << to_text(m);
+}
+
+TEST(MavlinkUtil, ToTextNamesUnknownMessagesById) {
+  mavlink_message_t m{};
+  m.msgid = 16777000;
+  m.len = 3;
+
+  EXPECT_EQ(to_text(m), "MSG_16777000 (3 bytes, not in the dialect)");
+}
+
+}  // namespace rs::mav

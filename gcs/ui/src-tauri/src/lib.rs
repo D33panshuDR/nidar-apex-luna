@@ -14,12 +14,14 @@ use tokio::sync::{watch, RwLock};
 use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
 
+pub mod console;
 pub mod stream;
 
 pub mod pb {
     tonic::include_proto!("rs.v1");
 }
 
+use pb::console_service_client::ConsoleServiceClient;
 use pb::dev_service_client::DevServiceClient;
 use pb::event_service_client::EventServiceClient;
 use pb::fleet_service_client::FleetServiceClient;
@@ -49,8 +51,14 @@ impl Core {
     }
 
     fn request<T>(&self, msg: T, corr: &str) -> Request<T> {
-        let mut r = Request::new(msg);
+        let mut r = self.stream_request(msg, corr);
         r.set_timeout(RPC_TIMEOUT);
+        r
+    }
+
+    /// A request without a deadline, for server streams that last until cancelled.
+    fn stream_request<T>(&self, msg: T, corr: &str) -> Request<T> {
+        let mut r = Request::new(msg);
         let md = r.metadata_mut();
         if let Ok(v) = self.actor.parse() {
             md.insert("x-rs-actor", v);
@@ -283,6 +291,58 @@ async fn get_param(core: CoreState<'_>, vehicle: String, name: String) -> Result
     r.set_timeout(Duration::from_secs(12)); // waits for the vehicle (core retries for ~6 s)
     let p = c.get_param(r).await.map_err(status_err)?.into_inner();
     Ok(json!({ "ok": p.ok, "name": p.name, "value": p.value, "error": p.error.as_ref().map(error_json) }))
+}
+
+/// Runs one MAVLink console line on `vehicle`; output lines (then one END) arrive on `on_output`.
+/// Returns a run id for `console_stop`.
+#[tauri::command]
+async fn console_run(
+    core: CoreState<'_>,
+    runs: State<'_, Arc<console::ConsoleRuns>>,
+    vehicle: String,
+    line: String,
+    confirmed: bool,
+    on_output: tauri::ipc::Channel<console::ConsoleLine>,
+) -> Result<u64, String> {
+    console::check_input(&vehicle, &line)?;
+    let mut c = ConsoleServiceClient::new(core.channel().await?);
+    let req = core.stream_request(pb::ConsoleRequest { vehicle, line, confirmed }, &new_corr());
+    let runs = runs.inner().clone();
+    let id = runs.next_id();
+    let task_runs = runs.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        let end = match c.run(req).await {
+            Ok(resp) => {
+                let mut stream = resp.into_inner();
+                loop {
+                    match stream.message().await {
+                        Ok(Some(o)) => {
+                            if on_output.send(o.into()).is_err() {
+                                break String::new(); // the page went away
+                            }
+                        }
+                        Ok(None) => break String::new(),
+                        Err(s) => break status_err(s),
+                    }
+                }
+            }
+            Err(s) => status_err(s),
+        };
+        task_runs.remove(id);
+        let _ = on_output.send(console::ConsoleLine::end(end));
+    });
+    let handle = task.inner().abort_handle();
+    runs.insert(id, handle.clone());
+    if handle.is_finished() {
+        runs.remove(id); // it ended before it was registered, so its own remove() missed
+    }
+    Ok(id)
+}
+
+/// Stops a console run (for `watch`). Returns false if it had already ended.
+#[tauri::command]
+fn console_stop(runs: State<'_, Arc<console::ConsoleRuns>>, id: u64) -> bool {
+    runs.stop(id)
 }
 
 #[tauri::command]
@@ -603,6 +663,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(core)
         .manage(Arc::new(stream::StreamHub::from_env()))
+        .manage(Arc::new(console::ConsoleRuns::default()))
         .setup(|app| {
             let handle = app.handle().clone();
             let core = app.state::<Arc<Core>>().inner().clone();
@@ -628,6 +689,8 @@ pub fn run() {
             core_addr,
             ui_log,
             ui_ready,
+            console_run,
+            console_stop,
             stream::stream_open,
             stream::stream_close,
             stream::stream_stats

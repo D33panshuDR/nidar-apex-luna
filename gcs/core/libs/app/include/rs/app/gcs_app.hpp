@@ -122,6 +122,8 @@ class GcsApp {
   MissionDesk& desk() { return *desk_; }
   RouteRunner& routes() { return *routes_; }
   fleet::FleetRegistry& fleet() { return *fleet_; }
+  /// Inbound MAVLink from every vehicle (console `watch`). Subscribe and unsubscribe on the executor only.
+  comms::ICommsPipeline& pipeline() { return *gateway_; }
 
   /// @brief Add a vehicle while running: binds its UDP port, starts telemetry and heartbeats.
   /// A vehicle removed earlier in this run comes back only with the same callsign and port.

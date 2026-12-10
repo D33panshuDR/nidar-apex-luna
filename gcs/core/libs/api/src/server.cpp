@@ -4,10 +4,16 @@
 #include <grpcpp/grpcpp.h>
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
 
 #include <fmt/format.h>
 
+#include "rs/app/console.hpp"
 #include "rs/mavlink/util.hpp"
+#include "rs/v1/console.grpc.pb.h"
 #include "rs/v1/dev.grpc.pb.h"
 #include "rs/v1/events.grpc.pb.h"
 #include "rs/v1/fleet.grpc.pb.h"
@@ -714,8 +720,243 @@ class RouteSvc final : public pb::RouteService::Service {
   app::GcsApp& app_;
 };
 
+// ------------------------------------------------------------------------------------------ console
+// One text command per call (rs::app::console grammar). Commands run through FleetCommander, so policy, audit
+// and route cancelling are the same as for the typed RPCs; the call then follows the command's events
+// (correlation id) until its final result. `watch` subscribes to the vehicle's inbound MAVLink on the executor
+// and writes from this RPC thread, so the executor never waits on the network.
+class ConsoleSvc final : public pb::ConsoleService::Service {
+ public:
+  explicit ConsoleSvc(app::GcsApp& a) : app_(a) {}
+
+  Status Run(ServerContext* c, const pb::ConsoleRequest* r, grpc::ServerWriter<pb::ConsoleOutput>* w) override {
+    namespace con = app::console;
+    Out out{w};
+    auto cmd = con::parse(r->line());
+    if (!cmd) return out.error(cmd.error());
+    if (cmd->verb == con::Verb::kHelp) return out.done(con::help_text());
+    auto sysid = app_.call([&]() -> std::optional<uint8_t> {
+      auto* v = app_.fleet().find(r->vehicle());
+      return v ? std::optional<uint8_t>(v->config().id.sysid) : std::nullopt;
+    });
+    if (!sysid) return out.error(sysid.error());
+    if (!*sysid) return out.error(make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", r->vehicle()));
+    const std::string v = r->vehicle();
+    if (cmd->verb == con::Verb::kWatch) {
+      auto watching = open_watch(**sysid, cmd->msgids, cmd->rate_hz);
+      if (!watching) return out.error(watching.error());
+      const auto n = cmd->msgids.size();
+      out.info(fmt::format("watching {} (stop to end)", n == 0 ? "all messages" : fmt::format("{} message types", n)));
+      return drain(c, out, *watching, cmd->duration_s, 0);
+    }
+    // `request`: listen before sending, because the autopilot may send the message before its COMMAND_ACK.
+    std::optional<Watch> reply;
+    if (cmd->verb == con::Verb::kRequest) {
+      auto listening = open_watch(**sysid, cmd->msgids, 50);
+      if (!listening) return out.error(listening.error());
+      reply = std::move(*listening);
+    }
+    if (cmd->verb == con::Verb::kParamGet) return param_get(out, v, cmd->text);
+
+    auto a = actor(c, r->confirmed());
+    a.name = a.name + " (console)";
+    if (a.correlation_id.empty()) a.correlation_id = fmt::format("console-{}", next_id_++);
+    const uint64_t since = app_.events().last_seq();
+    auto res = app_.call([&]() -> Result<app::Accepted> {
+      auto& fc = app_.commander();
+      switch (cmd->verb) {
+        case con::Verb::kArm: return fc.arm(v, cmd->force, a);
+        case con::Verb::kDisarm: return fc.disarm(v, cmd->force, a);
+        case con::Verb::kMode: return fc.set_mode(v, cmd->text, a);
+        case con::Verb::kTakeoff: return fc.takeoff(v, cmd->value, a);
+        case con::Verb::kHold: return fc.hold(v, a);
+        case con::Verb::kRtl: return fc.rtl(v, a);
+        case con::Verb::kLand: return fc.land(v, a);
+        case con::Verb::kServo: return fc.set_servo(v, cmd->channel, cmd->pwm, a);
+        case con::Verb::kParamSet: return fc.set_param(v, cmd->text, cmd->value, a);
+        default: return fc.command_long(v, cmd->mav_cmd, cmd->params, a);
+      }
+    });
+    if (!res) return out.error(res.error());
+    if (!*res) return out.error(res->error());
+    out.info(fmt::format("sent ({})", a.correlation_id));
+    // Ops built from several MAVLink commands end with one OperationResult; raw MAV_CMDs end with their CommandResult.
+    const char* final_type = cmd->raw() ? "CommandResult" : "OperationResult";
+    const bool ok = follow(c, out, a.correlation_id, since, final_type);
+    if (reply) {
+      if (!ok) return Status::OK;
+      return drain(c, out, *reply, 3, 1);  // show the message that was asked for
+    }
+    return Status::OK;
+  }
+
+ private:
+  struct Out {
+    grpc::ServerWriter<pb::ConsoleOutput>* w;
+    bool write(pb::ConsoleKind k, const std::string& text) {
+      pb::ConsoleOutput o;
+      o.set_kind(k);
+      o.set_text(text);
+      o.set_ts_unix_ms(std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::system_clock::now().time_since_epoch()).count());
+      return w->Write(o);
+    }
+    bool info(const std::string& t) { return write(pb::CONSOLE_INFO, t); }
+    Status done(const std::string& t) {
+      write(pb::CONSOLE_RESULT, t);
+      return Status::OK;
+    }
+    Status error(const Error& e) {
+      pb::ConsoleOutput o;
+      o.set_kind(pb::CONSOLE_ERROR);
+      o.set_text(e.describe());
+      fill_error(o.mutable_error(), e);
+      w->Write(o);
+      return Status::OK;
+    }
+  };
+
+  static constexpr auto kFollowFor = 60s;  // takeoff and mode changes report within seconds; this is a backstop
+
+  // Prints this command's events until `final_type` arrives. Returns whether it succeeded.
+  bool follow(ServerContext* c, Out& out, const std::string& corr, uint64_t last, const char* final_type) {
+    auto& bus = app_.events();
+    const auto deadline = std::chrono::steady_clock::now() + kFollowFor;
+    while (!c->IsCancelled() && !bus.closed() && std::chrono::steady_clock::now() < deadline) {
+      if (!bus.wait_after(last, 500ms)) continue;
+      for (const auto& e : bus.since(last, 500)) {
+        last = e.seq;
+        if (e.correlation_id != corr) continue;
+        const bool good = e.details.value("ok", true);
+        if (e.type == final_type) {
+          if (good) {
+            out.done(e.type == "CommandResult" ? command_line(e) : e.message);
+          } else {
+            out.error(make_error(ErrorCode::kFailed, e.type == "CommandResult" ? command_line(e) : e.message));
+          }
+          return good;
+        }
+        if (e.type == "CommandResult") {
+          out.info(command_line(e));
+        } else {
+          out.info(e.message);
+        }
+      }
+    }
+    if (!c->IsCancelled()) {
+      out.error(make_error(ErrorCode::kTimeout, "no final result yet; the command may still complete (see Events)")
+                    .with("correlation_id", corr));
+    }
+    return false;
+  }
+
+  static std::string command_line(const Event& e) {
+    std::string s = fmt::format("{} {}", e.details.value("command", std::string{"command"}),
+                                e.details.value("mav_result", std::string{e.details.value("ok", false) ? "OK" : "NO ACK"}));
+    if (e.details.contains("error")) s += fmt::format(": {}", e.details.value("error", std::string{}));
+    return s + fmt::format(" ({} tries, {} ms)", e.details.value("attempts", 0), e.details.value("elapsed_ms", 0));
+  }
+
+  Status param_get(Out& out, const std::string& v, const std::string& name) {
+    auto prom = std::make_shared<std::promise<Result<float>>>();
+    auto fut = prom->get_future();
+    auto posted = app_.call([&, prom] {
+      app_.commander().get_param(v, name, [prom](Result<float> x) { prom->set_value(std::move(x)); });
+    });
+    if (!posted) return out.error(posted.error());
+    if (fut.wait_for(8s) != std::future_status::ready) {
+      return out.error(make_error(ErrorCode::kTimeout, "parameter read timed out").with("param", name));
+    }
+    auto x = fut.get();
+    if (!x) return out.error(x.error());
+    return out.done(fmt::format("{} = {:.7g}", name, *x));
+  }
+
+  struct WatchQueue {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<std::string> lines;
+    size_t dropped{0};
+    std::map<uint32_t, std::chrono::steady_clock::time_point> next_ok;  // executor thread only
+  };
+  static constexpr size_t kWatchBacklog = 500;
+
+  // Unsubscribes on the executor when the last copy goes away, on every return path of Run.
+  struct Watch {
+    std::shared_ptr<WatchQueue> q;
+    std::shared_ptr<void> closer;
+  };
+
+  // Subscribes (on the executor) to one vehicle's messages; lines queue up until drain() writes them.
+  Result<Watch> open_watch(uint8_t sysid, const std::vector<uint32_t>& ids, float rate_hz) {
+    auto q = std::make_shared<WatchQueue>();
+    auto sub = std::make_shared<comms::Subscription>();
+    const auto gap = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(1.0 / std::max(rate_hz, 0.1F)));
+    comms::MessageFilter filter{sysid, ids};
+    auto started = app_.call([&, q, sub] {
+      *sub = app_.pipeline().subscribe(filter, [q, gap](const comms::InboundMessage& in) {
+        const auto now = std::chrono::steady_clock::now();
+        auto& next = q->next_ok[in.msg.msgid];
+        if (now < next) return;  // rate limit per message type, before the formatting cost
+        next = now + gap;
+        std::string line = mav::to_text(in.msg);
+        {
+          std::lock_guard lk(q->m);
+          if (q->lines.size() >= kWatchBacklog) {
+            q->lines.pop_front();
+            ++q->dropped;
+          }
+          q->lines.push_back(std::move(line));
+        }
+        q->cv.notify_one();
+      });
+    });
+    if (!started) return fail(started.error());
+    std::shared_ptr<void> closer(nullptr, [&app = app_, sub](void*) { app.post([sub] { *sub = comms::Subscription{}; }); });
+    return Watch{q, closer};
+  }
+
+  // Writes queued lines until cancelled, `duration_s` (0 = no limit) or `max_lines` (0 = no limit).
+  Status drain(ServerContext* c, Out& out, const Watch& w, float duration_s, size_t max_lines) {
+    auto& q = w.q;
+    const auto end = duration_s > 0 ? std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                                         std::chrono::duration<double>(duration_s))
+                                    : std::chrono::steady_clock::time_point::max();
+    size_t written = 0, dropped_reported = 0;
+    bool open = true;
+    while (open && !c->IsCancelled() && std::chrono::steady_clock::now() < end && (max_lines == 0 || written < max_lines)) {
+      std::deque<std::string> batch;
+      size_t dropped = 0;
+      {
+        std::unique_lock lk(q->m);
+        q->cv.wait_for(lk, 200ms, [&] { return !q->lines.empty(); });
+        batch.swap(q->lines);
+        dropped = q->dropped;
+      }
+      if (dropped > dropped_reported) {
+        open = out.info(fmt::format("{} lines dropped: the client reads slower than messages arrive", dropped - dropped_reported));
+        dropped_reported = dropped;
+      }
+      for (auto& line : batch) {
+        if (!open || (max_lines && written >= max_lines)) break;
+        open = out.write(pb::CONSOLE_MESSAGE, line);
+        ++written;
+      }
+    }
+    if (max_lines && written == 0 && !c->IsCancelled()) {
+      return out.error(make_error(ErrorCode::kTimeout, "the vehicle acknowledged but did not send the message"));
+    }
+    return out.done(fmt::format("{} messages shown", written));
+  }
+
+  app::GcsApp& app_;
+  std::atomic<uint64_t> next_id_{1};
+};
+
 struct GrpcServer::Services {
-  explicit Services(app::GcsApp& a) : vehicle(a), fleet(a), mission(a), events(a), dev(a), targets(a), routes(a) {}
+  explicit Services(app::GcsApp& a)
+      : vehicle(a), fleet(a), mission(a), events(a), dev(a), targets(a), routes(a), console(a) {}
   VehicleSvc vehicle;
   FleetSvc fleet;
   MissionSvc mission;
@@ -723,6 +964,7 @@ struct GrpcServer::Services {
   DevSvc dev;
   TargetSvc targets;
   RouteSvc routes;
+  ConsoleSvc console;
 };
 
 GrpcServer::GrpcServer(app::GcsApp& app) : app_(app), services_(std::make_unique<Services>(app)) {}
@@ -741,6 +983,7 @@ Result<int> GrpcServer::start(const std::string& listen) {
   b.RegisterService(&services_->events);
   b.RegisterService(&services_->targets);
   b.RegisterService(&services_->routes);
+  b.RegisterService(&services_->console);
   if (prof.dev_service) b.RegisterService(&services_->dev);
   server_ = b.BuildAndStart();
   if (!server_ || port == 0) {

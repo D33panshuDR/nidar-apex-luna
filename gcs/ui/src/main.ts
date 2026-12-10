@@ -8,6 +8,7 @@ import { api, describeError, MODULE_HEALTH, type Ack, type Board, type Connectio
   type MissionInfo, ROUTE_END, type Route, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
 import { FleetMap, type MapTarget } from "./map";
+import { ConsoleView } from "./console";
 import { StreamsView } from "./streams";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -810,6 +811,8 @@ await listen<Board>("board", ({ payload }) => {
 });
 // ------------------------------------------------------------------------------------------ tabs
 const streams = new StreamsView($("#streams-view"), (msg) => toast(msg, "bad"));
+const consoleView = new ConsoleView($("#console-view"),
+  async (vehicle, line) => !needsConfirm() || (await ask(`Confirm on ${vehicle}: ${line}?`)) !== null);
 function showTab(tab: string): void {
   for (const b of document.querySelectorAll<HTMLButtonElement>(".tab")) {
     const on = b.dataset.tab === tab;
@@ -818,15 +821,15 @@ function showTab(tab: string): void {
   }
   $("#layout").classList.toggle("hidden", tab !== "ops");
   $("#streams-view").classList.toggle("hidden", tab !== "streams");
+  $("#console-view").classList.toggle("hidden", tab !== "console");
   if (tab === "streams") streams.show();
-  else {
-    streams.hide();
-    renderMap();
-  }
+  else streams.hide();
+  if (tab === "console") consoleView.show();
+  if (tab === "ops") renderMap();
 }
 for (const b of document.querySelectorAll<HTMLButtonElement>(".tab")) b.addEventListener("click", () => showTab(b.dataset.tab ?? "ops"));
 
-await listen<VehicleInfo[]>("fleet", ({ payload }) => { fleetInfo = payload; streams.setFleet(payload); });
+await listen<VehicleInfo[]>("fleet", ({ payload }) => { fleetInfo = payload; streams.setFleet(payload); consoleView.setFleet(payload); });
 let routesSig = "";
 await listen<Route[]>("routes", ({ payload }) => {
   routes = payload;

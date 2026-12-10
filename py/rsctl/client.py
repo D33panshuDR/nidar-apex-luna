@@ -16,6 +16,8 @@ from typing import cast
 
 import grpc
 from rs.v1 import common_pb2 as common
+from rs.v1 import console_pb2 as console
+from rs.v1 import console_pb2_grpc as console_grpc
 from rs.v1 import dev_pb2 as dev
 from rs.v1 import dev_pb2_grpc as dev_grpc
 from rs.v1 import events_pb2 as events
@@ -68,6 +70,7 @@ class Gcs:
         self.dev = dev_grpc.DevServiceStub(self.channel)
         self.targets = targets_grpc.TargetServiceStub(self.channel)
         self.routes = routes_grpc.RouteServiceStub(self.channel)
+        self.console_stub = console_grpc.ConsoleServiceStub(self.channel)
 
     def close(self) -> None:
         self.channel.close()
@@ -212,6 +215,17 @@ class Gcs:
         req = fleet.GotoGroupRequest(vehicles=vehicles, target=tgt, spacing_m=spacing_m, bypass_checks=bypass,
                                      confirmed=self.confirmed)
         return self._command(f"goto-group {vehicles}", self.fleet.GotoGroup, req, wait, wait_s)
+
+    # ------------------------------------------------------------------ MAVLink console
+    def console(self, v: str, line: str) -> grpc.Future:
+        """Run one console line on vehicle ``v`` (``help`` for the grammar).
+
+        Returns the streaming call: iterate it for ``ConsoleOutput`` lines, ``cancel()`` it to stop (``watch``).
+        The last line is ``CONSOLE_RESULT`` or ``CONSOLE_ERROR``. Uses this client's ``confirmed`` flag.
+        """
+        corr = f"cli-{uuid.uuid4().hex[:12]}"
+        req = console.ConsoleRequest(vehicle=v, line=line, confirmed=self.confirmed)
+        return cast(grpc.Future, self.console_stub.Run(req, metadata=self._md(corr)))
 
     # ------------------------------------------------------------------ routes (waypoint following)
     def follow_route(self, v: str, waypoints: Iterable[routes.Waypoint], on_end: str = "hold",

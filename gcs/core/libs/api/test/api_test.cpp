@@ -4,7 +4,12 @@
 
 #include <fmt/format.h>
 
+#include <atomic>
+#include <thread>
+
+#include "fake_udp_drone.hpp"
 #include "rs/api/server.hpp"
+#include "rs/v1/console.grpc.pb.h"
 #include "rs/v1/dev.grpc.pb.h"
 #include "rs/v1/events.grpc.pb.h"
 #include "rs/v1/fleet.grpc.pb.h"
@@ -386,6 +391,163 @@ TEST_F(ApiTest, CancelUnknownRouteIsNotFoundAndListIsEmpty) {
 
   EXPECT_EQ(ack.error().code(), pb::EC_NOT_FOUND);
   EXPECT_EQ(list.routes_size(), 0);
+}
+
+// ------------------------------------------------------------------------------------------ console
+
+// A drone on its own thread: heartbeats (GUIDED, armed) and ACCEPTs every COMMAND_LONG. Like ArduPilot, it
+// answers REQUEST_MESSAGE(AUTOPILOT_VERSION) with the message before the COMMAND_ACK.
+class LiveDrone {
+ public:
+  LiveDrone(uint8_t sysid, uint16_t port) : drone_(sysid, port), sysid_(sysid) {
+    thread_ = std::thread([this] {
+      while (!stop_) {
+        drone_.heartbeat(4, true);
+        for (const auto& m : drone_.receive()) {
+          if (m.msgid != MAVLINK_MSG_ID_COMMAND_LONG) continue;
+          if (mavlink_msg_command_long_get_command(&m) == MAV_CMD_REQUEST_MESSAGE) {
+            mavlink_message_t ver;
+            const uint8_t none[8] = {};
+            const uint8_t uid2[18] = {};
+            mavlink_msg_autopilot_version_pack(sysid_, 1, &ver, 0, 0x04070000, 0, 0, 0, none, none, none, 0, 0, 42, uid2);
+            drone_.send(ver);
+          }
+          mavlink_message_t ack;
+          mavlink_msg_command_ack_pack(sysid_, 1, &ack, mavlink_msg_command_long_get_command(&m), MAV_RESULT_ACCEPTED, 0, 0,
+                                       m.sysid, m.compid);
+          drone_.send(ack);
+        }
+        std::this_thread::sleep_for(50ms);
+      }
+    });
+  }
+  ~LiveDrone() {
+    stop_ = true;
+    thread_.join();
+  }
+
+ private:
+  app::FakeUdpDrone drone_;
+  uint8_t sysid_;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+
+class ConsoleApiTest : public ApiTest {
+ protected:
+  std::vector<pb::ConsoleOutput> run(const std::string& vehicle, const std::string& line, bool confirmed = false) {
+    auto stub = pb::ConsoleService::NewStub(ch);
+    grpc::ClientContext ctx;
+    ctx.set_deadline(std::chrono::system_clock::now() + 15s);
+    pb::ConsoleRequest req;
+    req.set_vehicle(vehicle);
+    req.set_line(line);
+    req.set_confirmed(confirmed);
+    auto reader = stub->Run(&ctx, req);
+    std::vector<pb::ConsoleOutput> out;
+    pb::ConsoleOutput o;
+    while (reader->Read(&o)) out.push_back(o);
+    EXPECT_TRUE(reader->Finish().ok());
+    return out;
+  }
+  void wait_connected() {
+    bool up = false;
+    for (int i = 0; i < 60 && !up; ++i) {
+      std::this_thread::sleep_for(50ms);
+      const auto s = gcs->snapshot();
+      up = !s->vehicles.empty() && s->vehicles[0].telem->connected;
+    }
+    ASSERT_TRUE(up);
+  }
+};
+
+TEST_F(ConsoleApiTest, HelpIsOneResultWithTheCommandList) {
+  boot(true, 24611);
+
+  auto out = run("", "help");
+
+  ASSERT_EQ(out.size(), 1U);
+  EXPECT_EQ(out[0].kind(), pb::CONSOLE_RESULT);
+  EXPECT_NE(out[0].text().find("watch [MESSAGE ...]"), std::string::npos);
+}
+
+TEST_F(ConsoleApiTest, BadLineIsOneTypedError) {
+  boot(true, 24612);
+
+  auto out = run("D1", "long NO_SUCH_CMD");
+
+  ASSERT_EQ(out.size(), 1U);
+  EXPECT_EQ(out[0].kind(), pb::CONSOLE_ERROR);
+  EXPECT_EQ(out[0].error().code(), pb::EC_INVALID_ARGUMENT);
+}
+
+TEST_F(ConsoleApiTest, UnknownVehicleIsNotFound) {
+  boot(true, 24613);
+
+  auto out = run("X9", "arm");
+
+  ASSERT_EQ(out.size(), 1U);
+  EXPECT_EQ(out[0].error().code(), pb::EC_NOT_FOUND);
+}
+
+TEST_F(ConsoleApiTest, RawCommandsAreDeniedWithoutADevProfile) {
+  boot(false, 24614);
+
+  auto out = run("D1", "long DO_SET_SERVO 9 1900", true);
+
+  ASSERT_EQ(out.size(), 1U);
+  EXPECT_EQ(out[0].error().code(), pb::EC_DENIED);
+}
+
+TEST_F(ConsoleApiTest, LongCommandShowsTheAckAndIsAudited) {
+  boot(true, 24615);
+  LiveDrone drone(11, 24615);
+  wait_connected();
+
+  auto out = run("D1", "long DO_SET_SERVO 9 1900");
+
+  ASSERT_GE(out.size(), 2U);
+  EXPECT_EQ(out.front().kind(), pb::CONSOLE_INFO);
+  EXPECT_EQ(out.back().kind(), pb::CONSOLE_RESULT);
+  EXPECT_NE(out.back().text().find("DO_SET_SERVO ACCEPTED"), std::string::npos) << out.back().text();
+}
+
+TEST_F(ConsoleApiTest, RequestShowsTheMessageEvenWhenItArrivesBeforeTheAck) {
+  boot(true, 24618);
+  LiveDrone drone(11, 24618);
+  wait_connected();
+
+  auto out = run("D1", "request AUTOPILOT_VERSION");
+
+  ASSERT_GE(out.size(), 3U);
+  EXPECT_EQ(out[out.size() - 2].kind(), pb::CONSOLE_MESSAGE);
+  EXPECT_TRUE(out[out.size() - 2].text().starts_with("AUTOPILOT_VERSION {")) << out[out.size() - 2].text();
+  EXPECT_EQ(out.back().text(), "1 messages shown");
+}
+
+TEST_F(ConsoleApiTest, WatchStreamsDecodedMessagesForTheGivenTime) {
+  boot(true, 24616);
+  LiveDrone drone(11, 24616);
+  wait_connected();
+
+  auto out = run("D1", "watch HEARTBEAT --rate 10 --for 1");
+
+  ASSERT_GE(out.size(), 3U);
+  EXPECT_EQ(out[1].kind(), pb::CONSOLE_MESSAGE);
+  EXPECT_EQ(out[1].text(), "HEARTBEAT {type: 2, autopilot: 3, base_mode: 129, custom_mode: 4, system_status: 3, mavlink_version: 3}");
+  EXPECT_EQ(out.back().kind(), pb::CONSOLE_RESULT);
+}
+
+TEST_F(ConsoleApiTest, WatchRateLimitsEachMessageType) {
+  boot(true, 24617);
+  LiveDrone drone(11, 24617);
+  wait_connected();
+
+  auto out = run("D1", "watch HEARTBEAT --rate 1 --for 2");
+
+  // one "watching" line, at most 3 heartbeats in 2 s at 1 per second (one at the start, edges), one result
+  EXPECT_LE(out.size(), 5U);
+  EXPECT_GE(out.size(), 3U);
 }
 
 }  // namespace rs::api

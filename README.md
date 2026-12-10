@@ -72,6 +72,8 @@ Geotagging (camera driver, detector, projection, fusion): [docs/how-to/work-on-g
 
 Delivery (kit sensors, release mechanism, drop-zone check, dispatch): [docs/how-to/work-on-delivery.md](docs/how-to/work-on-delivery.md).
 
+Sending a drone MAVLink commands by hand, like the MAVProxy command line (the Console tab, `pixi run rsctl console S1`): [docs/how-to/use-the-mavlink-console.md](docs/how-to/use-the-mavlink-console.md).
+
 Live video from the drones, the Streams tab, and a demo with a test video (`pixi run fetch-test-video`, `pixi run stream-demo`): [docs/how-to/work-on-streaming.md](docs/how-to/work-on-streaming.md).
 
 ## Tests and checks

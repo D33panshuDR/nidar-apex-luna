@@ -1,6 +1,6 @@
 # C++ code generation for proto/rs/v1/*.proto (protoc + grpc_cpp_plugin from the pixi env).
 set(RS_PROTO_ROOT "${CMAKE_SOURCE_DIR}/../../protocol/proto")
-set(RS_PROTO_FILES common vehicle fleet mission events dev targets routes)
+set(RS_PROTO_FILES common vehicle fleet mission events dev targets routes console)
 set(RS_PROTO_OUT "${CMAKE_CURRENT_BINARY_DIR}/gen")
 file(MAKE_DIRECTORY "${RS_PROTO_OUT}")
 
