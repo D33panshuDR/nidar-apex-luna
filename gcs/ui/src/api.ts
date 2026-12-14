@@ -10,6 +10,8 @@ export interface Telemetry {
   heartbeat_age_ms: number; link_loss_pct: number; rtt_ms: number; last_statustext: string;
   safety_action: string; home_set: boolean; home_lat_deg: number; home_lon_deg: number; band_m: number;
   role: string; rx_msgs: number;
+  /** GCS -> drone direction: BLOCKED = telemetry arrives but commands get no answer. */
+  uplink_state: "UNKNOWN" | "OK" | "BLOCKED" | "";
 }
 export interface TelemetryBatch { vehicles: Telemetry[]; ts_unix_ms: number }
 export interface RsEvent {
@@ -67,6 +69,13 @@ export interface AddVehicleReq {
 export type Diagnostics =
   | { ok: true; data: { hints: string[]; [k: string]: unknown } }
   | { ok: false; error?: ErrorInfo | null };
+/** The fleet's geofence; corners in order, empty polygon = none. */
+export interface Geofence { polygon: Array<{ lat_deg: number; lon_deg: number }>; max_alt_m: number }
+export type CheckResult = "PASS" | "WARN" | "FAIL" | "UNKNOWN";
+export interface PreflightCheck { id: string; label: string; result: CheckResult; detail: string }
+export type PreflightReport =
+  | { ok: true; result: CheckResult; checks: PreflightCheck[] }
+  | { ok: false; error?: ErrorInfo | null };
 export type TargetCmd =
   | { kind: "dispatch"; vehicle: string; target_id: number; lat: number; lon: number; drop_alt_m?: number }
   | { kind: "abort"; task_id: number }
@@ -106,6 +115,14 @@ export const api = {
   addVehicle: (req: AddVehicleReq) => invoke<Ack>("add_vehicle", { req }),
   removeVehicle: (vehicle: string, force: boolean) => invoke<Ack>("remove_vehicle", { vehicle, force }),
   diagnostics: (vehicle: string) => invoke<Diagnostics>("diagnostics", { vehicle }),
+  getGeofence: () => invoke<Geofence>("get_geofence"),
+  /** Use a new geofence now; `save` also writes the core's policy.yaml. */
+  setGeofence: (fence: Geofence, save: boolean, confirmed: boolean) =>
+    invoke<Ack>("set_geofence", { req: { polygon: fence.polygon, max_alt_m: fence.max_alt_m, save, confirmed } }),
+  /** Write the current polygon to one disarmed drone's autopilot; the outcome is an OperationResult event. */
+  uploadGeofence: (vehicle: string, confirmed: boolean) => invoke<Ack>("upload_geofence", { vehicle, confirmed }),
+  /** Pre-flight checklist; reads autopilot parameters, so it can take several seconds. */
+  preflight: (vehicle: string) => invoke<PreflightReport>("preflight", { vehicle }),
   discovered: () => invoke<DiscoveredSystem[]>("discovered"),
   exportFleet: () => invoke<string>("export_fleet"),
   gotoGroup: (req: { vehicles: string; lat: number; lon: number; alt_m?: number; spacing_m?: number; confirmed?: boolean }) =>

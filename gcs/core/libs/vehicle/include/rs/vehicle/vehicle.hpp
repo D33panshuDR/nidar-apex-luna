@@ -11,6 +11,7 @@
 #include "rs/common/types.hpp"
 #include "rs/comms/types.hpp"
 #include "rs/vehicle/command_service.hpp"
+#include "rs/vehicle/fence_service.hpp"
 #include "rs/vehicle/param_service.hpp"
 #include "rs/vehicle/telemetry.hpp"
 
@@ -45,6 +46,8 @@ class IVehicle {
   virtual CommandId command_long(CommandRequest req, CommandCallback cb) = 0;
   virtual void get_param(std::string name, ParamCallback cb) = 0;
   virtual void set_param(std::string name, float value, std::string actor, ParamCallback cb) = 0;
+  /// Replace the geofence stored on the autopilot (not the FENCE_* parameters). See FenceService::upload.
+  virtual void upload_fence(geo::Polygon poly, Done done) = 0;
   virtual void request_streams() = 0;
   virtual nlohmann::json dump() const = 0;
 };
@@ -82,6 +85,7 @@ class ArduCopterVehicle final : public IVehicle {
   CommandId command_long(CommandRequest req, CommandCallback cb) override;
   void get_param(std::string name, ParamCallback cb) override;
   void set_param(std::string name, float value, std::string actor, ParamCallback cb) override;
+  void upload_fence(geo::Polygon poly, Done done) override;
   void request_streams() override { telem_.request_streams(); }
   nlohmann::json dump() const override;
 
@@ -111,6 +115,7 @@ class ArduCopterVehicle final : public IVehicle {
   TelemetryAggregator telem_;
   CommandService cmds_;
   ParamService params_;
+  FenceService fence_;
   std::map<uint64_t, ModeWait> mode_waits_;
   uint64_t next_wait_{1};
   comms::Subscription hb_sub_;

@@ -2,7 +2,7 @@
 import argparse
 
 import pytest
-from rsctl.__main__ import build_parser, parse_waypoint
+from rsctl.__main__ import build_parser, main, parse_corner, parse_waypoint
 
 
 def test_parse_common_commands():
@@ -36,3 +36,29 @@ def test_route_start_parses_waypoints_after_double_dash():
 def test_parse_waypoint_rejects_malformed_or_out_of_range(bad):
     with pytest.raises(argparse.ArgumentTypeError):
         parse_waypoint(bad)
+
+
+def test_fence_and_preflight_arguments():
+    a = build_parser().parse_args(["fence", "set", "--alt", "45", "--save", "--", "-35.1,149.1", "-35.1,149.2", "-35.2,149.2"])
+
+    assert (a.cmd, a.gcmd, a.alt, a.save) == ("fence", "set", 45.0, True)
+    assert a.corners == [(-35.1, 149.1), (-35.1, 149.2), (-35.2, 149.2)]
+    assert build_parser().parse_args(["preflight", "D1"]).vehicle == "D1"
+
+
+@pytest.mark.parametrize("bad", ["-35.3", "a,b", "1,2,3", "95,10", "1,200"])
+def test_parse_corner_rejects_malformed_or_out_of_range(bad):
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_corner(bad)
+
+
+@pytest.mark.parametrize(("result", "code"), [("PASS", 0), ("WARN", 0), ("FAIL", 1)])
+def test_preflight_exit_code_tells_scripts_not_to_fly(monkeypatch, capsys, result, code):
+    from rs.v1 import fleet_pb2
+
+    check = fleet_pb2.PreflightCheck(id="uplink", label="Commands reach the drone", result=result, detail="why")
+    report = fleet_pb2.PreflightReport(ok=True, result=result, checks=[check])
+    monkeypatch.setattr("rsctl.client.Gcs.preflight", lambda self, v: report)
+
+    assert main(["preflight", "D1"]) == code
+    assert "why" in capsys.readouterr().out

@@ -68,6 +68,14 @@ struct InboundMessage {
   RxMeta meta;
 };
 
+// GCS -> vehicle direction, judged by TIMESYNC replies: telemetry can flow down while nothing gets up.
+enum class UplinkState : uint8_t {
+  kUnknown,  // nothing heard, or not probed for long enough yet
+  kOk,       // the autopilot answered recently
+  kBlocked,  // we hear the vehicle, but it has not answered for uplink_timeout_s
+};
+std::string_view to_string(UplinkState s);
+
 struct TransportHealth {
   Transport transport{Transport::kIp};
   std::string adapter;
@@ -79,11 +87,13 @@ struct TransportHealth {
   uint64_t tx_msgs{0};
   uint64_t decode_errors{0};
   uint64_t tx_errors{0};
+  UplinkState uplink{UplinkState::kUnknown};
 };
 
 struct LinkReport {
   CompositeLinkState state{CompositeLinkState::kNoLink};
   std::vector<TransportHealth> transports;
+  UplinkState uplink{UplinkState::kUnknown};  // best of the transports
 };
 
 struct MessageFilter {

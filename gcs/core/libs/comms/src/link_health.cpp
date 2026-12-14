@@ -35,7 +35,12 @@ void LinkHealthMonitor::on_rx(TimePoint now, const mavlink_message_t& msg) {
   buckets_.back().received += 1;
 }
 
-void LinkHealthMonitor::on_rtt_sample(double ms) {
+void LinkHealthMonitor::on_probe(TimePoint now) {
+  if (!probing_since_) probing_since_ = now;
+}
+
+void LinkHealthMonitor::on_rtt_sample(TimePoint now, double ms) {
+  last_reply_ = now;
   rtts_.push_back(ms);
   while (rtts_.size() > 20) rtts_.pop_front();
 }
@@ -45,6 +50,16 @@ std::optional<double> LinkHealthMonitor::rtt_ms() const {
   std::vector<double> v(rtts_.begin(), rtts_.end());
   std::sort(v.begin(), v.end());
   return v[(v.size() * 95) / 100 == v.size() ? v.size() - 1 : (v.size() * 95) / 100];  // p95
+}
+
+UplinkState LinkHealthMonitor::uplink(TimePoint now) const {
+  if (!last_rx_ || secs(now - *last_rx_) > policy_.link_down_after_s) return UplinkState::kUnknown;
+  if (last_reply_ && secs(now - *last_reply_) < policy_.uplink_timeout_s) return UplinkState::kOk;
+  if (!probing_since_ || !rx_since_) return UplinkState::kUnknown;
+  // Count only the time in which an answer was possible: we were asking and could hear the vehicle.
+  TimePoint since = std::max(*probing_since_, *rx_since_);
+  if (last_reply_) since = std::max(since, *last_reply_);
+  return secs(now - since) >= policy_.uplink_timeout_s ? UplinkState::kBlocked : UplinkState::kUnknown;
 }
 
 double LinkHealthMonitor::loss_pct(TimePoint now) const {
@@ -67,6 +82,7 @@ TransportState LinkHealthMonitor::evaluate(TimePoint now) {
     good_since_.reset();
     return state_;
   }
+  if (uplink(now) == UplinkState::kBlocked) rtts_.clear();  // do not keep showing the last good round trip
   const double loss = loss_pct(now);
   const auto rtt = rtt_ms();
   const bool bad = loss > policy_.degraded_loss_pct || (rtt && *rtt > policy_.degraded_rtt_ms);
@@ -109,6 +125,7 @@ TransportHealth LinkHealthMonitor::snapshot(TimePoint now) const {
   h.tx_msgs = tx_msgs_;
   h.tx_errors = tx_errors_;
   h.decode_errors = decode_errors_;
+  h.uplink = uplink(now);
   return h;
 }
 

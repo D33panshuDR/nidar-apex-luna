@@ -9,6 +9,7 @@ comms:
   degraded_rtt_ms: 1000.0
   loss_window_s: 5.0
   timesync_period_s: 1.0
+  uplink_timeout_s: 5.0        # telemetry arrives but no TIMESYNC answer for this long -> commands are not getting through
   queue_ttl_s: 5.0             # queued C2 messages while NO_LINK expire after this
 
 commands:

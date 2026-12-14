@@ -44,6 +44,7 @@ HealthReport assess_health(const VehicleView& v, const HealthPolicy& p, TimePoin
     case comms::CompositeLinkState::kLoraOnly: worse(Health::kDegraded, "LoRa only"); break;
     default: break;
   }
+  if (v.uplink == comms::UplinkState::kBlocked) worse(Health::kUnusable, "commands not reaching the drone");
   return r;
 }
 
@@ -62,6 +63,23 @@ Status check_geofence(const geo::LatLon& target, float alt_rel_m, const Geofence
   const double d = geo::distance_to_boundary_m(fence.polygon, target);
   if (d < margin_m) {
     return fail(make_error(ErrorCode::kOutsideFence, "target too close to the geofence")
+                    .with("distance_m", fmt::format("{:.1f}", d))
+                    .with("margin_m", fmt::format("{:.1f}", margin_m)));
+  }
+  return ok();
+}
+
+Status check_start_position(const vehicle::Telemetry& t, const GeofencePolicy& fence, double margin_m) {
+  if (fence.polygon.empty()) return ok();
+  if (!t.has_position) return fail(make_error(ErrorCode::kOutsideFence, "position unknown, cannot check it against the geofence"));
+  const geo::LatLon here{t.lat_deg, t.lon_deg};
+  const double d = geo::distance_to_boundary_m(fence.polygon, here);
+  if (!geo::contains(fence.polygon, here)) {
+    return fail(make_error(ErrorCode::kOutsideFence, "the drone is outside the geofence; set the fence for this field")
+                    .with("distance_m", fmt::format("{:.0f}", d)));
+  }
+  if (d < margin_m) {
+    return fail(make_error(ErrorCode::kOutsideFence, "the drone is too close to the geofence edge")
                     .with("distance_m", fmt::format("{:.1f}", d))
                     .with("margin_m", fmt::format("{:.1f}", margin_m)));
   }

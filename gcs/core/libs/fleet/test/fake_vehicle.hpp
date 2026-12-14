@@ -50,6 +50,7 @@ class FakeVehicle final : public vehicle::IVehicle {
   CommandId command_long(vehicle::CommandRequest, vehicle::CommandCallback) override { calls.push_back("command_long"); return CommandId{"c"}; }
   void get_param(std::string, vehicle::ParamCallback cb) override { cb(1.f); }
   void set_param(std::string, float v, std::string, vehicle::ParamCallback cb) override { cb(v); }
+  void upload_fence(geo::Polygon p, vehicle::Done d) override { fences.push_back(std::move(p)); record("upload_fence", std::move(d)); }
   void request_streams() override {}
   nlohmann::json dump() const override { return {}; }
 
@@ -59,6 +60,7 @@ class FakeVehicle final : public vehicle::IVehicle {
   std::vector<std::string> calls;
   std::vector<vehicle::CommandContext> ctxs;
   std::vector<vehicle::GotoTarget> gotos;
+  std::vector<geo::Polygon> fences;
   Status next_status = ok();
 };
 

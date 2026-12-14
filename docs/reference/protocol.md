@@ -76,7 +76,7 @@ The wire values are mirrored in `shared/py/rs_common/protocol.py` and `gcs/core/
 | Service | Purpose |
 |---|---|
 | `VehicleService` | Arm, disarm, mode, takeoff, goto, hold, RTL, land, servo, params. `vehicle` can be a callsign, a sysid, `all`, `scouts`, `delivery`, or a comma list such as `S1,D2`. |
-| `FleetService` | List vehicles and stream telemetry. Also: **AddVehicle / RemoveVehicle** (at runtime), **GetDiagnostics** (connection debugging, as JSON with plain-language `hints`), **ListDiscovered** (MAVLink systems heard that are not in the fleet), **ExportFleet** (the current fleet as YAML), **GotoGroup** (several drones to one point, spread on a circle). |
+| `FleetService` | List vehicles and stream telemetry. Also: **AddVehicle / RemoveVehicle** (at runtime), **GetDiagnostics** (connection debugging, as JSON with plain-language `hints`), **ListDiscovered** (MAVLink systems heard that are not in the fleet), **ExportFleet** (the current fleet as YAML), **GotoGroup** (several drones to one point, spread on a circle), **GetGeofence / SetGeofence** (3–70 corners and a ceiling up to 120 m, for the whole fleet, effective at once; `save` also writes `policy.yaml`), **UploadGeofence** (the polygon to one disarmed drone's autopilot, over the MAVLink mission protocol), **RunPreflight** (checklist for one drone with PASS, WARN, FAIL or UNKNOWN per check; reads parameters, so it takes up to about 7 s). `Telemetry.uplink_state` is `BLOCKED` when telemetry arrives but the autopilot has not answered TIMESYNC for `comms.uplink_timeout_s`. |
 | `TargetService` | **GetBoard** (raw reports, fused targets, delivery tasks with phase history, `rs_air` module status, auto-dispatch flag), **UpsertTarget** (written by `rs_mission`), **DispatchDelivery**, **AbortDelivery**, **SetAutoDispatch**. |
 | `RouteService` | Waypoint following for one drone: **FollowRoute** (1–500 waypoints, altitude 0 = band, `hold_s`, `acceptance_m`, `on_end` hold/RTL/land, `leg_timeout_s`), **PauseRoute**, **ResumeRoute**, **CancelRoute**, **ListRoutes**. Any operator movement command to the drone ends its route. See [work-on-planning.md](../how-to/work-on-planning.md). |
 | `MissionService` | Abort (hold all, land all), recall all, mission state, state dump. |
@@ -100,6 +100,9 @@ Each of these is also recorded in `events.db` and `core.jsonl`:
 | `DeliveryAbortRequested` | Someone asks to abort a task (correlation id `task-<id>`) |
 | `DeliveryUnanswered` | The GCS gives up re-sending a task (correlation id `task-<id>`) |
 | `ModuleHealth` | `rs_air` health bits change |
+| `UplinkStateChanged` | Commands stop or start reaching a drone while its telemetry keeps arriving (`details.to` is `BLOCKED` or `OK`) |
+| `DuplicateGcs` | Another ground station with our sysid is heard on a drone's port |
+| `GeofenceChanged` | The fleet geofence is replaced; `details` has the corners and the ceiling |
 | `VehicleAdded` | A drone is added at runtime |
 | `VehicleRemoved` | A drone is removed at runtime |
 | `RouteStarted`, `RouteWaypointReached`, `RoutePaused`, `RouteResumed` | A route starts, reaches a waypoint, pauses or resumes (correlation id `route-<id>`) |

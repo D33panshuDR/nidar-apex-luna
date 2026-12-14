@@ -26,6 +26,7 @@ struct VehicleView {
   comms::CompositeLinkState link{comms::CompositeLinkState::kNoLink};
   double link_loss_pct{0};
   double rtt_ms{-1};
+  comms::UplinkState uplink{comms::UplinkState::kUnknown};
   bool airborne(const DeconflictionPolicy& p) const { return telem && telem->armed && telem->alt_rel_m > p.airborne_alt_m; }
 };
 
@@ -33,6 +34,10 @@ HealthReport assess_health(const VehicleView& v, const HealthPolicy& p, TimePoin
 
 // Geofence: inside the polygon with margin and under the altitude ceiling.
 Status check_geofence(const geo::LatLon& target, float alt_rel_m, const GeofencePolicy& fence, double margin_m);
+
+// Where a vehicle stands before it takes off: its position is known and inside the fence. Without this, the
+// geofence failsafe would send it home the moment it is airborne.
+Status check_start_position(const vehicle::Telemetry& t, const GeofencePolicy& fence, double margin_m);
 
 // Deconfliction: `target` for `who` must keep min separation from every other airborne vehicle's current
 // position (and from other vehicles' altitude bands when within the horizontal distance).

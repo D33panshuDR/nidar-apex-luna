@@ -21,7 +21,8 @@ ArduCopterVehicle::ArduCopterVehicle(VehicleDeps d)
       log_(d.log->child({{"module", "vehicle"}, {"vehicle", d.config.callsign}})), events_(d.events),
       telem_(d.pipe, d.sched, d.config, d.policy.telemetry, d.policy.health, d.gcs_sysid, d.gcs_compid, d.log, d.events),
       cmds_(d.pipe, d.sched, d.config, d.policy.commands, d.gcs_sysid, d.gcs_compid, d.log, d.events),
-      params_(d.pipe, d.sched, d.config, d.policy.commands, d.gcs_sysid, d.gcs_compid, d.log, d.events) {
+      params_(d.pipe, d.sched, d.config, d.policy.commands, d.gcs_sysid, d.gcs_compid, d.log, d.events),
+      fence_(d.pipe, d.sched, d.config, d.policy.commands, d.gcs_sysid, d.gcs_compid, d.log) {
   hb_sub_ = telem_.on_heartbeat([this](uint32_t mode, bool) { on_heartbeat(mode); });
 }
 
@@ -305,6 +306,14 @@ void ArduCopterVehicle::get_param(std::string name, ParamCallback cb) { params_.
 
 void ArduCopterVehicle::set_param(std::string name, float value, std::string actor, ParamCallback cb) {
   params_.set(std::move(name), value, std::move(cb), std::move(actor));
+}
+
+void ArduCopterVehicle::upload_fence(geo::Polygon poly, Done done) {
+  if (auto st = require_connected("upload_fence"); !st) {
+    post_done(sched_, std::move(done), std::move(st));
+    return;
+  }
+  fence_.upload(std::move(poly), std::move(done));
 }
 
 nlohmann::json ArduCopterVehicle::dump() const {

@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include <asio.hpp>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 
 #include "fake_udp_drone.hpp"
@@ -209,6 +211,34 @@ TEST(GcsAppFleet, UnknownDroneOnDiscoveryPortIsListed) {
   });
 
   EXPECT_TRUE(seen);
+  app->stop();
+}
+
+TEST(GcsAppGeofence, SavedFenceIsUsedAtOnceAndSurvivesInTheConfig) {
+  const auto dir = std::filesystem::temp_directory_path() / "rs_fence_test";
+  std::filesystem::create_directories(dir);
+  std::ofstream(dir / "policy.yaml") << "# mine\nhealth: {min_sats: 6}\ngeofence: {max_alt_m: 60}\n";
+  AppOptions o;
+  o.config = test_config("dev");
+  o.config.dir = dir;
+  o.bind_host = "127.0.0.1";
+  auto app = std::move(*GcsApp::create(std::move(o)));
+  ASSERT_TRUE(app->start());
+  const GeofencePolicy next{{{{23.2910, 77.2730}, {23.2910, 77.2750}, {23.2930, 77.2750}}}, 45};
+
+  auto st = app->call([&] { return app->set_geofence(next, true, {"t", "", true}); });
+
+  ASSERT_TRUE(st && *st) << (*st).error().describe();
+  EXPECT_EQ(app->config().policy.geofence.max_alt_m, 45);
+  std::ifstream in(dir / "policy.yaml");
+  const std::string text{std::istreambuf_iterator<char>(in), {}};
+  EXPECT_TRUE(text.starts_with("# mine\nhealth: {min_sats: 6}\ngeofence:\n  max_alt_m: 45\n"));
+  EXPECT_FALSE(std::filesystem::exists(dir / "policy.yaml.tmp"));
+
+  std::filesystem::remove_all(dir);  // now it cannot be saved: the fence in use must not change either
+  auto failed = app->call([&] { return app->set_geofence({next.polygon, 30}, true, {"t", "", true}); });
+  EXPECT_EQ(failed->error().code, ErrorCode::kConfig);
+  EXPECT_EQ(app->config().policy.geofence.max_alt_m, 45);
   app->stop();
 }
 

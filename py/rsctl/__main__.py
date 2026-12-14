@@ -9,6 +9,9 @@ Examples:
   rsctl events --replay 50 --follow          rsctl dump
   rsctl add D6 16 delivery 14566 --band 29   rsctl rm D6
   rsctl diag D1                    rsctl discovered
+  rsctl preflight D1               rsctl fence show
+  rsctl fence set --alt 45 --save -- 23.2910,77.2730 23.2910,77.2750 23.2930,77.2750
+  rsctl fence upload D1
   rsctl goto-group scouts -35.3632 149.1652 --spacing 8
   rsctl board                      rsctl dispatch D1 -35.3632 149.1652 --target 4
   rsctl auto on                    rsctl abort-task 3
@@ -45,8 +48,19 @@ def parse_waypoint(s: str) -> routes_pb2.Waypoint:
     return routes_pb2.Waypoint(lat_deg=lat, lon_deg=lon, alt_rel_m=alt, hold_s=hold)
 
 
+def parse_corner(s: str) -> tuple[float, float]:
+    """Parse one geofence corner ``LAT,LON`` (degrees)."""
+    try:
+        lat, lon = (float(x) for x in s.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"corner {s!r}: expected LAT,LON") from None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise argparse.ArgumentTypeError(f"corner {s!r}: out of range")
+    return lat, lon
+
+
 def _fmt_row(t) -> str:
-    return (f"{t.callsign:<4} {('UP' if t.connected else 'DOWN'):<5} {t.link_state:<13} {t.mode:<10} "
+    return (f"{t.callsign:<4} {('UP' if t.connected else 'DOWN'):<5} {'RX_ONLY' if t.uplink_state == 'BLOCKED' else t.link_state:<13} {t.mode:<10} "
             f"{'ARMED' if t.armed else 'disarm':<6} {t.alt_rel_m:6.1f}m {t.groundspeed_mps:5.1f}m/s "
             f"bat {t.battery_pct:>3}% fix {t.gps_fix} sats {t.sats:>2} hdop {t.hdop:4.2f} "
             f"{t.health:<8} fs {t.safety_action:<4} {', '.join(t.health_reasons)[:40]}")
@@ -131,6 +145,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--kit", action="append", default=[], metavar="SLOT:SERVO", help="kit slot and servo channel")
     a = sub.add_parser("rm", help="remove a drone"); a.add_argument("vehicle"); a.add_argument("--force", action="store_true")
     a = sub.add_parser("diag", help="connection diagnostics for one drone"); a.add_argument("vehicle")
+    a = sub.add_parser("preflight", help="pre-flight checklist for one drone (exit code 1 if a check fails)")
+    a.add_argument("vehicle")
+    fe = sub.add_parser("fence", help="geofence of the fleet"); fes = fe.add_subparsers(dest="gcmd", required=True)
+    fes.add_parser("show", help="the geofence in use")
+    a = fes.add_parser("set", help="use a new geofence now (put -- before negative coordinates)")
+    a.add_argument("corners", nargs="+", type=parse_corner, metavar="LAT,LON")
+    a.add_argument("--alt", type=float, required=True, help="ceiling above home, m")
+    a.add_argument("--save", action="store_true", help="also write the core's policy.yaml")
+    fes.add_parser("upload", help="write it to one disarmed drone's autopilot").add_argument("vehicle")
     sub.add_parser("discovered", help="MAVLink systems heard but not in the fleet")
     sub.add_parser("export", help="print the current fleet as fleet.yaml")
     a = wait_opt(sub.add_parser("goto-group", help="send several drones to one point"))
@@ -241,6 +264,10 @@ def run(args) -> int:
         _print_ack(g.remove_vehicle(args.vehicle, args.force), args.json)
     elif c == "diag":
         print(json.dumps(g.diagnostics(args.vehicle), indent=2))
+    elif c == "preflight":
+        return _preflight(g, args)
+    elif c == "fence":
+        _fence(g, args)
     elif c == "discovered":
         for d in g.discovered():
             print(f"sysid {d.sysid:<3} comp {d.compid:<3} {d.heard_on:<24} {d.endpoint:<22} "
@@ -272,6 +299,30 @@ def run(args) -> int:
         g.set_log_level(args.level, args.module)
         print("ok")
     return 0
+
+
+def _preflight(g: Gcs, args) -> int:
+    r = g.preflight(args.vehicle)
+    if args.json:
+        print(json.dumps({"result": r.result, "checks": [
+            {"id": k.id, "label": k.label, "result": k.result, "detail": k.detail} for k in r.checks]}))
+    else:
+        for k in r.checks:
+            print(f"{k.result:<8} {k.label:<26} {k.detail}")
+        print(f"{args.vehicle}: {r.result}")
+    return 1 if r.result == "FAIL" else 0
+
+
+def _fence(g: Gcs, args) -> None:
+    if args.gcmd == "show":
+        f = g.geofence()
+        print(f"ceiling {f.max_alt_m:g} m, {len(f.polygon)} corners" + ("" if f.polygon else " (no geofence)"))
+        for v in f.polygon:
+            print(f"{v.lat_deg:.7f},{v.lon_deg:.7f}")
+    elif args.gcmd == "set":
+        _print_ack(g.set_geofence(args.corners, args.alt, args.save), args.json)
+    else:
+        _print_ack(g.upload_geofence(args.vehicle), args.json)
 
 
 def _route(g: Gcs, args) -> None:

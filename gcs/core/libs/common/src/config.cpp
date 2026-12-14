@@ -1,5 +1,7 @@
 #include "rs/common/config.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <set>
 
 #include <fmt/format.h>
@@ -163,6 +165,20 @@ void read_fleet(const YAML::Node& root, FleetConfig& f, Reader& r) {
   }
 }
 
+void read_geofence(const YAML::Node& root, GeofencePolicy& fence, Reader& r) {
+  const YAML::Node g = root["geofence"];
+  r.opt(g, "max_alt_m", fence.max_alt_m, "geofence");
+  if (g && g["polygon"]) {
+    const YAML::Node poly = g["polygon"];
+    for (size_t i = 0; i < poly.size(); ++i) {
+      geo::LatLon ll;
+      r.latlon(poly[i], ll, fmt::format("geofence.polygon[{}]", i));
+      fence.polygon.vertices.push_back(ll);
+    }
+    if (poly.size() > 0 && poly.size() < 3) r.err("geofence.polygon", "needs at least 3 vertices");
+  }
+}
+
 void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
   const YAML::Node c = root["comms"];
   r.opt(c, "heartbeat_hz", pc.comms.heartbeat_hz, "comms");
@@ -174,8 +190,12 @@ void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
   r.opt(c, "degraded_rtt_ms", pc.comms.degraded_rtt_ms, "comms");
   r.opt(c, "loss_window_s", pc.comms.loss_window_s, "comms");
   r.opt(c, "timesync_period_s", pc.comms.timesync_period_s, "comms");
+  r.opt(c, "uplink_timeout_s", pc.comms.uplink_timeout_s, "comms");
   r.opt(c, "queue_ttl_s", pc.comms.queue_ttl_s, "comms");
   if (pc.comms.heartbeat_hz < 0.5) r.err("comms.heartbeat_hz", "must be >= 0.5 (FS_GCS needs >= 1 Hz in practice)");
+  if (pc.comms.uplink_timeout_s < 2 * pc.comms.timesync_period_s) {
+    r.err("comms.uplink_timeout_s", "must be at least twice timesync_period_s");
+  }
   if (pc.comms.link_down_after_s <= 0) r.err("comms.link_down_after_s", "must be > 0");
 
   const YAML::Node cm = root["commands"];
@@ -217,17 +237,7 @@ void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
   r.opt(d, "min_vertical_m", pc.deconfliction.min_vertical_m, "deconfliction");
   r.opt(d, "airborne_alt_m", pc.deconfliction.airborne_alt_m, "deconfliction");
 
-  const YAML::Node g = root["geofence"];
-  r.opt(g, "max_alt_m", pc.geofence.max_alt_m, "geofence");
-  if (g && g["polygon"]) {
-    const YAML::Node poly = g["polygon"];
-    for (size_t i = 0; i < poly.size(); ++i) {
-      geo::LatLon ll;
-      r.latlon(poly[i], ll, fmt::format("geofence.polygon[{}]", i));
-      pc.geofence.polygon.vertices.push_back(ll);
-    }
-    if (poly.size() > 0 && poly.size() < 3) r.err("geofence.polygon", "needs at least 3 vertices");
-  }
+  read_geofence(root, pc.geofence, r);
 }
 
 void read_profile(const YAML::Node& root, ProfileConfig& p, Reader& r) {
@@ -272,6 +282,76 @@ Result<Config> load_config(const std::filesystem::path& dir, std::string_view pr
     return fail(ErrorCode::kConfig, fmt::format("{} configuration error(s):{}", errors.size(), all));
   }
   return cfg;
+}
+
+Status validate_geofence(const GeofencePolicy& f) {
+  const auto bad = [](std::string why) { return fail(make_error(ErrorCode::kInvalidArgument, std::move(why))); };
+  const auto& v = f.polygon.vertices;
+  if (!(f.max_alt_m > 0 && f.max_alt_m <= 120)) return bad("geofence ceiling must be in (0, 120] m");
+  if (v.size() < 3 || v.size() > kMaxFenceVertices) return bad(fmt::format("geofence needs 3 to {} corners", kMaxFenceVertices));
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (!(std::abs(v[i].lat_deg) <= 90 && std::abs(v[i].lon_deg) <= 180)) return bad(fmt::format("geofence corner {} is out of range", i + 1));
+  }
+  if (!geo::is_simple(f.polygon)) return bad("geofence edges cross or a corner repeats; enter the corners in order around the field");
+  return ok();
+}
+
+Result<std::string> replace_geofence(std::string_view text, const GeofencePolicy& fence) {
+  std::string block = fmt::format("geofence:\n  max_alt_m: {}\n  polygon:\n", fence.max_alt_m);
+  for (const auto& v : fence.polygon.vertices) block += fmt::format("    - {{lat: {:.7f}, lon: {:.7f}}}\n", v.lat_deg, v.lon_deg);
+
+  // The section runs from its key to its last indented line. Top-level comments and blank lines after that
+  // belong to whatever follows.
+  std::string out;
+  std::string held;
+  bool inside = false;
+  bool replaced = false;
+  for (size_t pos = 0; pos < text.size();) {
+    const size_t nl = text.find('\n', pos);
+    const std::string_view line = text.substr(pos, nl == std::string_view::npos ? text.size() - pos : nl - pos + 1);
+    pos += line.size();
+    if (!inside && line.starts_with("geofence:")) {
+      inside = true;
+      replaced = true;
+      out += block;
+      continue;
+    }
+    if (inside) {
+      if (line.starts_with(' ') || line.starts_with('\t') || line.starts_with('-')) {
+        held.clear();
+        continue;
+      }
+      if (line.starts_with('#') || line.find_first_not_of("\r\n") == std::string_view::npos) {
+        held += line;
+        continue;
+      }
+      inside = false;
+      out += held;
+    }
+    out += line;
+  }
+  if (inside) out += held;
+  if (!replaced) {
+    if (!out.empty() && out.back() != '\n') out += '\n';
+    out += "\n" + block;
+  }
+
+  try {
+    GeofencePolicy back;
+    Reader r("policy.yaml");
+    read_geofence(YAML::Load(out), back, r);
+    if (!r.errors.empty()) return fail(make_error(ErrorCode::kConfig, "policy.yaml would become invalid").with("error", r.errors.front()));
+    const auto& a = back.polygon.vertices;
+    const auto& b = fence.polygon.vertices;
+    const bool same = std::abs(back.max_alt_m - fence.max_alt_m) < 1e-6 &&
+                      std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) {
+                        return std::abs(x.lat_deg - y.lat_deg) < 1e-7 && std::abs(x.lon_deg - y.lon_deg) < 1e-7;
+                      });
+    if (!same) return fail(make_error(ErrorCode::kConfig, "cannot place the geofence in this policy.yaml; edit it by hand"));
+  } catch (const YAML::Exception& e) {
+    return fail(make_error(ErrorCode::kConfig, "policy.yaml would not parse").with("error", e.what()));
+  }
+  return out;
 }
 
 }  // namespace rs

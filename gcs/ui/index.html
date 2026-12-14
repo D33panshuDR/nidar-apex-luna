@@ -38,7 +38,22 @@
           <div class="card-title">
             Map <span class="muted" id="map-hint">select a vehicle, then click the map to set a goto target</span>
             <div class="spacer"></div>
+            <button class="btn tiny" id="fence-edit" title="Draw, paste or walk the corners of the geofence">Edit fence</button>
             <label class="muted small"><input type="checkbox" id="trails" checked /> trails</label>
+          </div>
+          <div id="fence-bar" class="fence-bar small hidden">
+            <b id="fence-count">0 corners</b>
+            <button class="btn tiny" id="fence-drone" title="Add a corner where the selected drone stands: carry it around the field">Corner at drone</button>
+            <button class="btn tiny" id="fence-text" title="Edit the corners as lat, lon lines">Coordinates…</button>
+            <button class="btn tiny" id="fence-undo">Undo</button>
+            <button class="btn tiny" id="fence-clear">Clear</button>
+            <button class="btn tiny" id="fence-in" title="Zoom in">+</button>
+            <button class="btn tiny" id="fence-out" title="Zoom out">−</button>
+            <label>ceiling <input type="number" id="fence-alt" min="1" max="120" step="1" /> m</label>
+            <label title="Write the core's policy.yaml, so the fence is used after a restart"><input type="checkbox" id="fence-save" checked /> save to config</label>
+            <div class="spacer"></div>
+            <button class="btn tiny" id="fence-cancel">Cancel</button>
+            <button class="btn tiny primary" id="fence-apply">Apply fence</button>
           </div>
           <svg id="map" role="img" aria-label="Fleet map"></svg>
         </div>

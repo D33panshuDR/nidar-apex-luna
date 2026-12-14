@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, describeError, MODULE_HEALTH, type Ack, type Board, type ConnectionInfo, type DeliveryTask,
   type MissionInfo, ROUTE_END, type Route, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
+import { FenceEditor } from "./fence";
 import { FleetMap, type MapTarget } from "./map";
 import { ConsoleView } from "./console";
 import { StreamsView } from "./streams";
@@ -43,8 +44,13 @@ let fleetInfo: VehicleInfo[] = [];
 const groupSel = new Set<string>();
 let groupArmed = false;     // the next map click sets the group goto point
 let selectedTarget: number | null = null;
+const MAP_HINT = $("#map-hint").textContent ?? "";
 
 const map = new FleetMap($("#map") as unknown as SVGSVGElement, (id) => select(id), (p) => {
+  if (fenceEditor.draft) {
+    fenceEditor.add(p);
+    return;
+  }
   if (groupArmed) {
     groupArmed = false;
     void groupGoto(p.lat, p.lon);
@@ -57,7 +63,7 @@ const map = new FleetMap($("#map") as unknown as SVGSVGElement, (id) => select(i
   target = { vehicle: selected, lat: p.lat, lon: p.lon };
   fillGoto();
   renderMap();
-}, (tid) => { selectedTarget = tid; renderMission(); renderMap(); });
+}, (tid) => { selectedTarget = tid; renderMission(); renderMap(); }, (i) => fenceEditor.remove(i));
 
 // ------------------------------------------------------------------------------------------ modal
 function ask(message: string, input?: { value: string; placeholder?: string }): Promise<string | null> {
@@ -124,7 +130,7 @@ function askForm(title: string, fields: FormField[], body?: Node): Promise<Recor
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") done(false);
-      if (e.key === "Enter" && !(e.target instanceof HTMLSelectElement)) done(true);
+      if (e.key === "Enter" && !(e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement)) done(true);
     };
     document.addEventListener("keydown", onKey);
     $("#modal-ok").onclick = () => done(true);
@@ -285,7 +291,10 @@ function renderTable() {
     const name = h("b", { textContent: v.callsign });
     name.style.color = map.color(v.callsign);
     set(0, name);
-    set(1, tag(v.connected ? v.link_state.replace("IP_", "") : "LOST", v.connected ? linkKind(v.link_state) : "bad"));
+    const blocked = v.connected && v.uplink_state === "BLOCKED";
+    const link = tag(!v.connected ? "LOST" : blocked ? "RX ONLY" : v.link_state.replace("IP_", ""), !v.connected || blocked ? "bad" : linkKind(v.link_state));
+    if (blocked) link.title = "Telemetry arrives but commands do not reach the drone. Open the drone and press Diagnose link.";
+    set(1, link);
     set(2, v.mode);
     set(3, v.armed ? tag("ARMED", "warn") : "–");
     set(4, `${v.alt_rel_m.toFixed(1)} m`);
@@ -457,8 +466,31 @@ function buildPanel(v: Telemetry) {
     } catch (e) { diagBox.replaceChildren(h("span", { cls: "reasons", textContent: String(e) })); }
   };
 
+  const checkBox = h("div");
+  const checkBtn = button("Pre-flight check", async () => {
+    checkBtn.disabled = true;
+    checkBox.replaceChildren(h("span", { cls: "muted small", textContent: "reading parameters from the autopilot…" }));
+    try {
+      const r = await api.preflight(id);
+      if (!r.ok) { checkBox.replaceChildren(h("span", { cls: "reasons", textContent: describeError(r.error) })); return; }
+      const kind = { PASS: "ok", WARN: "warn", FAIL: "bad", UNKNOWN: "warn" };
+      const verdict = { PASS: "ready", WARN: "can fly, read the warnings", FAIL: "do not take off", UNKNOWN: "not checked" }[r.result];
+      checkBox.replaceChildren(
+        h("div", { cls: "row" }, tag(r.result, kind[r.result]), `${id}: ${verdict} · ${new Date().toLocaleTimeString([], { hour12: false })}`),
+        h("div", { cls: "checks" }, ...r.checks.flatMap((c) =>
+          [tag(c.result, kind[c.result]), h("span", { textContent: c.label }), h("span", { cls: "muted", textContent: c.detail })])));
+    } catch (e) { checkBox.replaceChildren(h("span", { cls: "reasons", textContent: String(e) })); }
+    finally { checkBtn.disabled = false; }
+  }, "btn primary");
+
   body.replaceChildren(
     kvBox, reasons,
+    h("div", { cls: "row" }, checkBtn,
+      button("Upload fence", async () => {
+        if ((await ask(`Replace the geofence stored on ${id}'s autopilot with the one on the map? Its FENCE_* parameters stay as they are.`)) === null) return;
+        await send(`${id} upload fence`, () => api.uploadGeofence(id, true));
+      })),
+    checkBox,
     h("div", { cls: "row" },
       button("Arm", () => vehicleCmd(`${id} arm`, { kind: "arm", vehicle: id }, true)),
       button("Disarm", () => vehicleCmd(`${id} disarm`, { kind: "disarm", vehicle: id }, true)),
@@ -569,6 +601,7 @@ function updatePanel() {
     ["battery", `${v.battery_pct}% · ${v.battery_v.toFixed(2)} V`],
     ["GPS", `fix ${v.gps_fix} · ${v.sats} sats · hdop ${v.hdop.toFixed(2)} · EKF ${v.ekf_ok ? "OK" : "NOT OK"}`],
     ["link", `${v.link_state} · loss ${v.link_loss_pct.toFixed(0)}% · rtt ${v.rtt_ms < 0 ? "?" : v.rtt_ms.toFixed(0) + " ms"}`],
+    ["commands", v.uplink_state === "OK" ? "reach the drone" : v.uplink_state === "BLOCKED" ? "NOT reaching the drone (telemetry only)" : "not confirmed yet"],
     ["heartbeat", v.heartbeat_age_ms < 0 ? "never" : `${(v.heartbeat_age_ms / 1000).toFixed(1)} s ago`],
     ["failsafe", v.safety_action],
     ["position", `${v.lat_deg.toFixed(7)}, ${v.lon_deg.toFixed(7)}`],
@@ -583,6 +616,46 @@ function updatePanel() {
 // ------------------------------------------------------------------------------------------ map
 function renderMap() {
   map.render(order.map((id) => vehicles.get(id)!), selected, target, { targets: board.targets, tasks: board.tasks, routes }, selectedTarget);
+}
+// ------------------------------------------------------------------------------------------ geofence
+const fenceEditor = new FenceEditor($("#fence-bar"), {
+  changed: () => {
+    map.fenceDraft = fenceEditor.draft;
+    $<HTMLButtonElement>("#fence-edit").disabled = fenceEditor.draft !== null;
+    $("#map-hint").textContent = fenceEditor.draft ? "click to add a corner, click a corner to remove it" : MAP_HINT;
+    renderMap();
+  },
+  editText: async (text) => {
+    const area = h("textarea", { value: text, placeholder: "23.2917000, 77.2735000", spellcheck: false });
+    const ok = await askForm("Geofence corners, one \"lat, lon\" per line, in order around the field", [], area);
+    return ok ? area.value : null;
+  },
+  drone: () => {
+    const v = selected ? vehicles.get(selected) : undefined;
+    return v && v.connected && v.gps_fix >= 3 && v.lat_deg !== 0 ? { callsign: v.callsign, pos: { lat: v.lat_deg, lon: v.lon_deg } } : null;
+  },
+  apply: async (fence, save) => {
+    if (needsConfirm() && (await ask(`Confirm: change the geofence to ${fence.polygon.length} corners, ceiling ${fence.max_alt_m} m?`)) === null) return false;
+    const t = toast("geofence…", "pending");
+    try {
+      const ack = await api.setGeofence(fence, save, true);
+      if (!ack.accepted) { settle(t, "bad", "geofence: rejected", describeError(ack.error)); return false; }
+      settle(t, "ok", save ? "geofence applied and saved" : "geofence applied until the core restarts");
+      void loadFence();
+      return true;
+    } catch (e) { settle(t, "bad", "geofence: failed", String(e)); return false; }
+  },
+  error: (msg) => toast(msg, "bad"),
+});
+$("#fence-edit").addEventListener("click", () => fenceEditor.start(map.fenceIsNear() ? map.fence : { polygon: [], max_alt_m: map.fence?.max_alt_m ?? 60 }));
+$("#fence-in").addEventListener("click", () => { map.editRadiusM = Math.max(30, map.editRadiusM / 1.5); renderMap(); });
+$("#fence-out").addEventListener("click", () => { map.editRadiusM = Math.min(2000, map.editRadiusM * 1.5); renderMap(); });
+
+async function loadFence() {
+  try {
+    map.fence = await api.getGeofence();
+    renderMap();
+  } catch (e) { void api.log("error", `cannot read the geofence: ${String(e)}`); }
 }
 $<HTMLInputElement>("#trails").addEventListener("change", (e) => {
   map.showTrails = (e.target as HTMLInputElement).checked;
@@ -714,6 +787,7 @@ function addEvent(e: RsEvent) {
   events.push(e);
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
   if (e.type === "OperationResult") onOutcome(e);
+  if (e.type === "GeofenceChanged") void loadFence();
   if (e.severity >= 4 && e.type === "FailsafeTriggered") toast(e.message, "bad");
   if (paused || !eventVisible(e)) return;
   const list = $("#events");
@@ -852,6 +926,7 @@ await listen<ConnectionInfo>("connection", ({ payload }) => {
   if (payload.state === "connected" && was !== "connected") {
     events.length = 0; // the core replays recent events on every new subscription
     $("#events").replaceChildren();
+    void loadFence();
   }
   renderTop();
 });

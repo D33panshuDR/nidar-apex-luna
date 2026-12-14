@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <fstream>
 
 #include "rs/common/config.hpp"
@@ -63,6 +64,49 @@ TEST_F(BadFleet, MissingFileIsReported) {
   ASSERT_FALSE(cfg.has_value());
   EXPECT_NE(cfg.error().message.find("fleet.yaml: cannot open file"), std::string::npos);
   EXPECT_NE(cfg.error().message.find("nope.yaml: cannot open file"), std::string::npos);
+}
+
+namespace {
+GeofencePolicy field() { return {{{{23.2910, 77.2730}, {23.2910, 77.2750}, {23.2930, 77.2750}}}, 45.5}; }
+}  // namespace
+
+TEST(Geofence, ReplaceKeepsEverythingElseOfTheFile) {
+  const std::string before = "# tuned by hand\nhealth: {min_sats: 6}  # keep\n\n";
+  const std::string after = "\n# about deconfliction\ndeconfliction:\n  min_vertical_m: 3.0\n";
+
+  const auto out = replace_geofence(before + "geofence:\n  max_alt_m: 60.0\n  # old field\n  polygon:\n    - {lat: -35, lon: 149}\n\n"
+                                             "    - {lat: -35, lon: 150}\n    - {lat: -36, lon: 150}\n" + after, field());
+
+  ASSERT_TRUE(out) << out.error().describe();
+  EXPECT_TRUE(out->starts_with(before + "geofence:\n  max_alt_m: 45.5\n"));
+  EXPECT_TRUE(out->ends_with("- {lat: 23.2930000, lon: 77.2750000}\n" + after));
+  EXPECT_EQ(out->find("-35"), std::string::npos);
+}
+
+TEST(Geofence, ReplaceAppendsAMissingSectionAndHandlesTheRepositoryFile) {
+  const auto appended = replace_geofence("health: {min_sats: 6}", field());
+  ASSERT_TRUE(appended);
+  EXPECT_TRUE(appended->starts_with("health: {min_sats: 6}\n\ngeofence:\n"));
+
+  std::ifstream in(fs::path(RS_CONFIG_DIR) / "policy.yaml");
+  const std::string text{std::istreambuf_iterator<char>(in), {}};
+  EXPECT_TRUE(replace_geofence(text, field()));
+}
+
+TEST(Geofence, ValidationNamesTheProblem) {
+  EXPECT_TRUE(validate_geofence(field()));
+  auto two = field();
+  two.polygon.vertices.pop_back();
+  EXPECT_FALSE(validate_geofence(two));
+  auto high = field();
+  high.max_alt_m = 500;
+  EXPECT_FALSE(validate_geofence(high));
+  auto nan = field();
+  nan.polygon.vertices[0].lat_deg = std::nan("");
+  EXPECT_FALSE(validate_geofence(nan));
+  auto crossed = field();
+  crossed.polygon.vertices = {{0, 0}, {0.01, 0.01}, {0, 0.01}, {0.01, 0}};
+  EXPECT_NE(validate_geofence(crossed).error().message.find("cross"), std::string::npos);
 }
 
 }  // namespace rs

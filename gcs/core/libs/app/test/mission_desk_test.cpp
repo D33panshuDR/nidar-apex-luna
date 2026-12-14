@@ -228,4 +228,14 @@ TEST_F(MissionDeskTest, DispatchToAVehicleFlyingARouteIsAConflict) {
   EXPECT_TRUE(pipe.sent_of(MAVLINK_MSG_ID_RS_DELIVERY_TASK).empty());
 }
 
+TEST_F(MissionDeskTest, DispatchIsRefusedWhileTheDroneStandsOutsideTheGeofence) {
+  static_cast<FakeVehicle*>(reg.find("D1"))->t.lat_deg = 23.2917;
+
+  auto r = desk->dispatch(req());
+
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().code, ErrorCode::kOutsideFence);
+  EXPECT_TRUE(pipe.sent.empty());
+}
+
 }  // namespace rs::app

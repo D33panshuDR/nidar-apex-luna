@@ -1,6 +1,7 @@
 #include "rs/comms/gateway.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -50,6 +51,15 @@ std::string_view to_string(CompositeLinkState s) {
     case CompositeLinkState::kLoraOnly: return "LORA_ONLY";
     case CompositeLinkState::kNoLink: return "NO_LINK";
     case CompositeLinkState::kIpRecovering: return "IP_RECOVERING";
+  }
+  return "?";
+}
+
+std::string_view to_string(UplinkState s) {
+  switch (s) {
+    case UplinkState::kUnknown: return "UNKNOWN";
+    case UplinkState::kOk: return "OK";
+    case UplinkState::kBlocked: return "BLOCKED";
   }
   return "?";
 }
@@ -147,7 +157,9 @@ Status CommsGateway::set_peer_enabled(PeerId id, bool enabled) {
   for (auto& b : p->bindings) {
     const auto caps = b.adapter->capabilities();
     b.health = std::make_unique<LinkHealthMonitor>(policy_, caps.transport, caps.name);
+    b.probes.clear();
   }
+  p->uplink = UplinkState::kUnknown;
   p->enabled = true;
   if (started_) {
     if (auto st = start_peer(*p); !st) {
@@ -226,9 +238,14 @@ void CommsGateway::on_message(Peer& peer, Binding& b, const mavlink_message_t& m
     // VEH-11: a frame from an unexpected system on this vehicle's endpoint (wrong SYSID_THISMAV, two drones
     // with the same sysid, crossed cables). Never mixed into the wrong vehicle.
     ++peer.dropped_unexpected;
+    if (m.sysid == local_sysid_) peer.own_sysid_rx = sched_.now();
     if (peer.unexpected_sysids.insert(m.sysid).second) {
-      auto e = make_event("UnexpectedSysid", Severity::kError,
-                          fmt::format("{} endpoint received sysid {} (expected {})", peer.name, m.sysid, peer.id.sysid));
+      const bool ours = m.sysid == local_sysid_;
+      auto e = make_event(ours ? "DuplicateGcs" : "UnexpectedSysid", Severity::kError,
+                          ours ? fmt::format("{}: another ground station uses our MAVLink sysid {}; the drone may drop our "
+                                             "commands. Give it another sysid or block it in mavlink-router",
+                                             peer.name, m.sysid)
+                               : fmt::format("{} endpoint received sysid {} (expected {})", peer.name, m.sysid, peer.id.sysid));
       e.vehicle = peer.name;
       e.details = {{"expected", peer.id.sysid}, {"received", m.sysid}, {"transport", to_string(b.transport)}};
       events_.publish(std::move(e));
@@ -241,10 +258,12 @@ void CommsGateway::on_message(Peer& peer, Binding& b, const mavlink_message_t& m
   if (m.msgid == MAVLINK_MSG_ID_TIMESYNC) {
     mavlink_timesync_t ts;
     mavlink_msg_timesync_decode(&m, &ts);
-    if (ts.tc1 != 0 && static_cast<uint64_t>(ts.ts1) == b.timesync_sent_ns && b.timesync_sent_ns != 0) {
+    // Any outstanding request may be the one answered: on a slow link replies take longer than one period.
+    const auto it = std::find(b.probes.begin(), b.probes.end(), static_cast<uint64_t>(ts.ts1));
+    if (ts.tc1 != 0 && it != b.probes.end()) {
       const auto now_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
-      b.health->on_rtt_sample(static_cast<double>(now_ns - b.timesync_sent_ns) / 1e6);
-      b.timesync_sent_ns = 0;
+      b.health->on_rtt_sample(now, static_cast<double>(now_ns - *it) / 1e6);
+      b.probes.erase(b.probes.begin(), it + 1);
     }
   }
   if (is_duplicate(peer, m)) return;
@@ -393,9 +412,35 @@ void CommsGateway::send_timesync(Peer& peer, Binding& b) {
   auto bytes = b.codec->encode(m);
   if (!bytes) return;
   if (b.adapter->send(*bytes, TransportAddress{})) {
-    b.timesync_sent_ns = now_ns;
+    b.probes.push_back(now_ns);
+    if (b.probes.size() > 10) b.probes.pop_front();
+    b.health->on_probe(sched_.now());
     b.health->on_tx();
   }
+}
+
+UplinkState CommsGateway::uplink_of(const Peer& peer, TimePoint now) {
+  UplinkState best = UplinkState::kUnknown;
+  for (const auto& b : peer.bindings) {
+    const auto u = b.health->uplink(now);
+    if (u == UplinkState::kOk) return u;
+    if (u == UplinkState::kBlocked) best = u;
+  }
+  return best;
+}
+
+void CommsGateway::update_uplink(Peer& peer) {
+  const UplinkState now = uplink_of(peer, sched_.now());
+  if (now == UplinkState::kUnknown || now == peer.uplink) return;
+  const UplinkState before = std::exchange(peer.uplink, now);
+  if (before == UplinkState::kUnknown && now == UplinkState::kOk) return;  // the normal start is not news
+  const bool blocked = now == UplinkState::kBlocked;
+  auto e = make_event("UplinkStateChanged", blocked ? Severity::kError : Severity::kInfo,
+                      blocked ? fmt::format("{}: telemetry only - commands are not reaching the autopilot", peer.name)
+                              : fmt::format("{}: commands reach the autopilot again", peer.name));
+  e.vehicle = peer.name;
+  e.details = {{"from", to_string(before)}, {"to", to_string(now)}};
+  events_.publish(std::move(e));
 }
 
 void CommsGateway::tick() {
@@ -419,6 +464,7 @@ void CommsGateway::tick() {
         send_timesync(*peer, b);
       }
     }
+    update_uplink(*peer);
     const CompositeLinkState before = peer->composite->state();
     const CompositeLinkState after = peer->composite->update(now, ip.value_or(TransportState::kDown), lora);
     if (after != before) {
@@ -456,6 +502,7 @@ LinkReport CommsGateway::link_report(PeerId peer) const {
   if (!p || !p->enabled) return r;
   r.state = p->composite->state();
   for (const auto& b : p->bindings) r.transports.push_back(b.health->snapshot(sched_.now()));
+  r.uplink = uplink_of(*p, sched_.now());
   return r;
 }
 
@@ -510,6 +557,8 @@ nlohmann::json CommsGateway::peer_json(const Peer& peer, TimePoint now) const {
     pj["enabled"] = p->enabled;
     pj["unexpected_sysids"] = std::vector<int>(p->unexpected_sysids.begin(), p->unexpected_sysids.end());
     pj["state"] = to_string(p->enabled ? p->composite->state() : CompositeLinkState::kNoLink);
+    pj["uplink"] = to_string(p->enabled ? uplink_of(*p, now) : UplinkState::kUnknown);
+    pj["duplicate_gcs"] = p->own_sysid_rx && now - *p->own_sysid_rx < std::chrono::seconds(30);
     pj["queued"] = p->queue.size();
     pj["dup_cross_transport"] = p->dup_cross_transport;
     pj["dropped_unexpected_sysid"] = p->dropped_unexpected;

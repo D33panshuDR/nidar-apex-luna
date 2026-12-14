@@ -141,4 +141,43 @@ TEST_F(CommanderTest, RtlAcceptsAVehicleList) {
   EXPECT_TRUE(d1->calls.empty());
 }
 
+TEST_F(CommanderTest, TakeoffIsRefusedOutsideTheGeofence) {
+  d1->t.lat_deg = 23.2917;  // the field, while the fence is still the simulator's
+  d1->t.lon_deg = 77.2735;
+
+  auto r = cmd->takeoff("D1", 10, {"op", "", true});
+
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().code, ErrorCode::kOutsideFence);
+  EXPECT_TRUE(d1->calls.empty());
+  EXPECT_TRUE(cmd->takeoff("D2", 10, {"op", "", true}));
+}
+
+TEST_F(CommanderTest, GeofenceChangeNeedsConfirmationAValidFenceAndNobodyFlyingOutsideIt) {
+  const GeofencePolicy next{{{{23.2910, 77.2730}, {23.2910, 77.2750}, {23.2930, 77.2750}}}, 45};
+  int applied = 0;
+  const auto apply = [&] { ++applied; return ok(); };
+  const Actor yes{"op", "", true};
+
+  EXPECT_EQ(cmd->set_geofence(next, {"op", "", false}, apply).error().code, ErrorCode::kRejectedByPolicy);
+  EXPECT_EQ(cmd->set_geofence({}, yes, apply).error().code, ErrorCode::kInvalidArgument);
+  d2->fly(20);
+  EXPECT_EQ(cmd->set_geofence(next, yes, apply).error().code, ErrorCode::kConflict);
+  EXPECT_EQ(applied, 0);
+  d2->t.armed = false;
+  EXPECT_TRUE(cmd->set_geofence(next, yes, apply));
+  EXPECT_EQ(applied, 1);
+  EXPECT_EQ(bus.last(1)[0].type, "GeofenceChanged");
+}
+
+TEST_F(CommanderTest, GeofenceUploadIsForDisarmedVehicles) {
+  d1->fly(0);
+  EXPECT_EQ(cmd->upload_geofence("D1", {"op", "", true}).error().code, ErrorCode::kConflict);
+
+  ASSERT_TRUE(cmd->upload_geofence("D2", {"op", "", true}));
+
+  ASSERT_EQ(d2->fences.size(), 1u);
+  EXPECT_EQ(d2->fences[0].vertices.size(), 4u);
+}
+
 }  // namespace rs::app

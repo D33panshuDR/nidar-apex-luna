@@ -42,7 +42,7 @@ This guide covers flying NIDAR swarm with real drones on a real field: setting u
    | `fleet.yaml` | `vehicles[*]` | One entry per real drone. Use only the drones you fly that day. |
    | `fleet.yaml` | `vehicles[*].band_m` | A cruise altitude per drone, at least 3 m apart (deconfliction relies on this) |
    | `fleet.yaml` | `vehicles[*].kits` | The servo channel per kit slot, plus release and locked PWM, as measured on the bench |
-   | `policy.yaml` | `geofence.polygon` | **The real flight boundary.** The default polygon is the SITL field in Canberra. |
+   | `policy.yaml` | `geofence.polygon` | **The real flight boundary.** The default polygon is the SITL field in Canberra. You can also set it at the field, see [step 4](#set-the-geofence-at-the-field). |
    | `policy.yaml` | `geofence.max_alt_m` | The legal or venue ceiling |
    | `policy.yaml` | `health.min_battery_pct`, `failsafe.*` | Thresholds for your batteries |
 
@@ -89,6 +89,8 @@ The second command generates the MAVLink dialect into `shared/py/rs_common/diale
 [UartEndpoint fc]
 Device = /dev/serial0
 Baud = 921600
+# Keeps the GCS reachable when a second ground station is on a telemetry radio; see below.
+BlockSrcSysIn = 255
 
 [UdpEndpoint gcs]
 Mode = Normal
@@ -100,6 +102,10 @@ Mode = Normal
 Address = 127.0.0.1
 Port = 14600
 ```
+
+> **A second ground station (Mission Planner on a telemetry radio) can cut off your commands.** Mission Planner and `rs_core` both use MAVLink sysid 255 by default. ArduPilot forwards Mission Planner's packets from the radio to the companion, so mavlink-router learns that "255 lives on the serial port". It then refuses to send `rs_core`'s packets, which also come from 255, to that port. Telemetry still works, but arming, takeoff and parameters get no answer, and the GCS heartbeat does not reach the autopilot.
+>
+> `BlockSrcSysIn = 255` on the serial endpoint stops the router from learning this. Restart mavlink-router after changing it. Giving Mission Planner another sysid also works.
 
 Start `rs_air` in **router mode**, which means without `--gcs`:
 
@@ -134,9 +140,52 @@ pixi run ui
 
 Do these in the UI with the drones powered on the pad and the propellers off.
 
+### Set the geofence at the field
+
+The map shows the geofence. If it is for another field, the map says how far away it is, and takeoff is refused. To change it, press *Edit fence* and enter the corners in order around the field, in any of these ways:
+
+- click the map;
+- carry a drone to each corner and press *Corner at drone* (accurate to a few metres, like its GPS);
+- press *Coordinates…* and paste one `lat, lon` per line.
+
+Set the ceiling and press *Apply fence*. The new fence is used at once by every check and by the geofence failsafe. It is refused while a flying drone would be outside it.
+
+- *Save to config* also rewrites the `geofence` section of `policy.yaml` in the folder `rs_core` was started with. **Copy that file to every drone**, and restart `rs_mission`: `rs_air` and `rs_mission` read their own copy at startup.
+- *Upload fence* in the vehicle panel writes the polygon to that drone's autopilot, replacing the fence stored there. It does not change the `FENCE_*` parameters: set `FENCE_ENABLE`, `FENCE_TYPE` and `FENCE_ACTION` yourself. The autopilot's own fence is the only one that still works when the link is lost.
+
+The same from a terminal:
+
+```bash
+pixi run rsctl -y fence set --alt 45 --save -- <lat>,<lon> <lat>,<lon> <lat>,<lon>
+```
+
+### Run the checklist
+
+Select each drone and press *Pre-flight check*, or run:
+
+```bash
+pixi run rsctl preflight D1
+```
+
+| Check | Fails or warns when |
+|---|---|
+| Link, Commands reach the drone | The link is down, or telemetry arrives but the autopilot does not answer (the fleet table then shows `RX ONLY`) |
+| GPS and EKF | No 3D fix or no EKF position; few satellites or a high HDOP |
+| Geofence | The drone stands outside the fence or too close to its edge, or no fence is set |
+| Battery, Battery failsafe | Below `health.min_battery_pct` or `BATT_LOW_VOLT`; the autopilot would only warn |
+| GCS failsafe, RC failsafe | `FS_GCS_ENABLE` or `FS_THR_ENABLE` is 0 |
+| Autopilot arming checks | `ARMING_SKIPCHK` (4.7+) or `ARMING_CHECK` (older) leaves checks out; the result names them |
+| Autopilot's own fence | `FENCE_ENABLE` is 0 |
+| rs_air on the drone | Not running, or its detector or payload is not ready |
+
+`FAIL` means do not take off. `UNKNOWN` means the parameter could not be read: try again when the link is `HEALTHY`. The checklist informs you; apart from the geofence, it does not block takeoff.
+
+### Then check by hand
+
 1. **Every drone row shows `HEALTHY` link and health `OK`.** If not, select it → *Diagnose link* and follow the hints. The usual causes are:
    - wrong IP or port in the router;
    - firewall;
+   - another ground station with sysid 255, which shows as `RX ONLY` (see the mavlink-router note in step 2);
    - sysid mismatch, which shows as "unexpected sysids";
    - `rs_air` not running, which shows as "no RS_MODULE_STATUS".
 2. **The `rs_air` line** (vehicle panel) shows `✓ FC link ✓ GCS heard`. Delivery drones also show `✓ payload`.

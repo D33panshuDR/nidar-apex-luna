@@ -118,6 +118,7 @@ void fill_telemetry(const app::VehicleRow& r, pb::Telemetry* t) {
   t->set_band_m(static_cast<float>(r.band_m));
   t->set_role(std::string(to_string(r.role)));
   t->set_rx_msgs(static_cast<int64_t>(v.rx_msgs));
+  t->set_uplink_state(std::string(comms::to_string(r.uplink)));
 }
 
 bool wanted(const google::protobuf::RepeatedPtrField<std::string>& filter, const std::string& callsign) {
@@ -341,6 +342,61 @@ class FleetSvc final : public pb::FleetService::Service {
                                          spacing, r->bypass_checks(), a);
     });
     return to_ack(res, ack, a.correlation_id);
+  }
+  Status GetGeofence(ServerContext*, const pb::Empty*, pb::Geofence* out) override {
+    const auto f = app_.call([this] { return app_.config().policy.geofence; });
+    if (!f) return {grpc::StatusCode::UNAVAILABLE, f.error().describe()};
+    for (const auto& v : f->polygon.vertices) {
+      auto* o = out->add_polygon();
+      o->set_lat_deg(v.lat_deg);
+      o->set_lon_deg(v.lon_deg);
+    }
+    out->set_max_alt_m(f->max_alt_m);
+    return Status::OK;
+  }
+  Status SetGeofence(ServerContext* ctx, const pb::SetGeofenceRequest* r, pb::CommandAck* ack) override {
+    GeofencePolicy f;
+    f.max_alt_m = r->fence().max_alt_m();
+    for (const auto& v : r->fence().polygon()) f.polygon.vertices.push_back({v.lat_deg(), v.lon_deg()});
+    const auto a = actor(ctx, r->confirmed());
+    return ack_status(flat(app_.call([this, f = std::move(f), save = r->save(), a] { return app_.set_geofence(f, save, a); })), ack);
+  }
+  Status UploadGeofence(ServerContext* ctx, const pb::UploadGeofenceRequest* r, pb::CommandAck* ack) override {
+    const auto a = actor(ctx, r->confirmed());
+    return to_ack(app_.call([this, v = r->vehicle().vehicle(), a] { return app_.commander().upload_geofence(v, a); }), ack,
+                  a.correlation_id);
+  }
+  Status RunPreflight(ServerContext*, const pb::PreflightRequest* r, pb::PreflightReport* out) override {
+    // Like GetParam: waits for the vehicle on this RPC thread only.
+    using Checks = Result<std::vector<app::PreflightCheck>>;
+    auto prom = std::make_shared<std::promise<Checks>>();
+    auto fut = prom->get_future();
+    const auto posted = app_.call([this, v = r->vehicle().vehicle(), prom] {
+      app_.preflight(v, [prom](Checks c) { prom->set_value(std::move(c)); });
+    });
+    if (!posted) {
+      fill_error(out->mutable_error(), posted.error());
+      return Status::OK;
+    }
+    if (fut.wait_for(10s) != std::future_status::ready) {
+      fill_error(out->mutable_error(), make_error(ErrorCode::kTimeout, "the pre-flight check timed out"));
+      return Status::OK;
+    }
+    const auto checks = fut.get();
+    if (!checks) {
+      fill_error(out->mutable_error(), checks.error());
+      return Status::OK;
+    }
+    out->set_ok(true);
+    out->set_result(std::string(app::to_string(app::overall(*checks))));
+    for (const auto& c : *checks) {
+      auto* o = out->add_checks();
+      o->set_id(c.id);
+      o->set_label(c.label);
+      o->set_result(std::string(app::to_string(c.result)));
+      o->set_detail(c.detail);
+    }
+    return Status::OK;
   }
   Status GetTelemetry(ServerContext*, const pb::TelemetryFilter* f, pb::TelemetryBatch* out) override {
     fill(*app_.snapshot(), *f, out);

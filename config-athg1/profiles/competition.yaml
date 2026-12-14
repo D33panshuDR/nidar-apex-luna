@@ -1,0 +1,6 @@
+name: competition
+dev_service: false              # DumpState and SetLogLevel stay available
+interventions_need_confirm: true
+grpc_listen: 127.0.0.1:50051
+grpc_reflection: false
+log_level: info

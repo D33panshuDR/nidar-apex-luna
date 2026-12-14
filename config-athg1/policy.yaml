@@ -1,0 +1,50 @@
+# Tunable values. Everything here is [PROV] (architecture_v2 README) until tuned in SITL / field.
+comms:
+  heartbeat_hz: 1.0            # GCS HEARTBEAT to every vehicle (keeps FS_GCS armed)
+  link_down_after_s: 3.0       # no valid rx for this long -> transport DOWN
+  link_up_after_s: 2.0         # continuous rx for this long after DOWN -> recovering
+  recovering_hold_s: 5.0       # IP_RECOVERING -> IP_HEALTHY after this long without loss
+  degraded_loss_pct: 20.0
+  recover_loss_pct: 5.0
+  degraded_rtt_ms: 1000.0
+  loss_window_s: 5.0
+  timesync_period_s: 1.0
+  queue_ttl_s: 5.0             # queued C2 messages while NO_LINK expire after this
+
+commands:
+  ack_timeout_ms: 1500
+  max_retries: 3
+  temp_rejected_backoff_ms: 500
+  mode_verify_ms: 2500
+  queue_limit: 64
+
+telemetry:
+  rates_hz: {GLOBAL_POSITION_INT: 5, GPS_RAW_INT: 2, SYS_STATUS: 2, BATTERY_STATUS: 1, EKF_STATUS_REPORT: 2,
+             VFR_HUD: 4, SYSTEM_TIME: 1, HOME_POSITION: 0.5}
+
+health:
+  max_hdop: 1.5
+  min_sats: 6
+  min_battery_pct: 30.0
+  vehicle_lost_s: 3.0
+
+failsafe:
+  enabled: true
+  eval_hz: 10.0
+  low_battery_pct: 25.0        # -> RTL
+  critical_battery_pct: 15.0   # -> LAND
+  fence_margin_m: 3.0
+
+deconfliction:
+  min_horizontal_m: 5.0
+  min_vertical_m: 3.0
+  airborne_alt_m: 1.0
+
+geofence:
+  max_alt_m: 60.0
+  # ~400 m x 400 m around the SITL pad; replaced by the mission boundary from P4 on.
+  polygon:
+    - {lat: -35.361462, lon: 149.163037}
+    - {lat: -35.361462, lon: 149.167437}
+    - {lat: -35.365062, lon: 149.167437}
+    - {lat: -35.365062, lon: 149.163037}

@@ -1,5 +1,6 @@
 #include "rs/app/gcs_app.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 
@@ -204,6 +205,48 @@ Status GcsApp::remove_vehicle(std::string_view ref, bool force, const std::strin
   return ok();
 }
 
+Status GcsApp::set_geofence(GeofencePolicy next, bool save, const Actor& a) {
+  return commander_->set_geofence(next, a, [&]() -> Status {
+    if (save) {
+      if (auto st = save_geofence(next); !st) return st;
+    }
+    opts_.config.policy.geofence = next;  // every guard and the failsafe rule read it through a reference
+    return ok();
+  });
+}
+
+Status GcsApp::save_geofence(const GeofencePolicy& fence) const {
+  if (opts_.config.dir.empty()) return fail(ErrorCode::kConfig, "no config directory to save the geofence in");
+  const auto path = opts_.config.dir / "policy.yaml";
+  const auto io_error = [&](std::string what) { return fail(make_error(ErrorCode::kConfig, std::move(what)).with("path", path.string())); };
+  std::ifstream in(path, std::ios::binary);
+  const std::string text{std::istreambuf_iterator<char>(in), {}};
+  if (!in || text.empty()) return io_error("cannot read policy.yaml");
+  auto next = replace_geofence(text, fence);
+  if (!next) return fail(std::move(next.error()));
+  // Write beside it and rename, so a crash never leaves half a policy.
+  auto tmp = path;
+  tmp += ".tmp";
+  std::error_code ec;
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << *next;
+    out.flush();
+    if (!out) {
+      std::filesystem::remove(tmp, ec);
+      return io_error("cannot write policy.yaml");
+    }
+  }
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    const std::string why = ec.message();
+    std::filesystem::remove(tmp, ec);
+    return io_error("cannot replace policy.yaml: " + why);
+  }
+  log_->info("geofence saved", {{"path", path.string()}});
+  return ok();
+}
+
 std::string GcsApp::fleet_yaml() const {
   const auto& f = opts_.config.fleet;
   YAML::Emitter out;
@@ -281,7 +324,19 @@ Result<nlohmann::json> GcsApp::diagnostics(std::string_view ref) const {
   } else if (j["heartbeat_age_s"].get<double>() > 3.0) {
     hints.push_back("heartbeats stopped - link lost (out of range, AP roaming, power) or the FC rebooted");
   }
-  if (!j["link"].value("unexpected_sysids", nlohmann::json::array()).empty()) {
+  const bool dup_gcs = j["link"].value("duplicate_gcs", false);
+  if (j["link"].value("uplink", "") == "BLOCKED") {
+    hints.push_back(fmt::format(
+        "telemetry arrives but commands do not reach the autopilot. Most likely another GCS (Mission Planner, QGC) uses our "
+        "MAVLink sysid {0}, so mavlink-router drops our packets: set BlockSrcSysIn = {0} on its autopilot UartEndpoint and "
+        "restart it. Also check the companion-to-autopilot TX wire.",
+        opts_.config.fleet.gcs_sysid));
+  }
+  if (dup_gcs) {
+    hints.push_back(fmt::format("another ground station with our sysid {} is heard on this link", opts_.config.fleet.gcs_sysid));
+  }
+  const auto others = j["link"].value("unexpected_sysids", std::vector<int>{});
+  if (std::ranges::any_of(others, [&](int id) { return id != opts_.config.fleet.gcs_sysid; })) {
     hints.push_back("another sysid is sending to this port - two drones share a port or a sysid is misconfigured");
   }
   if (!tr.empty() && tr[0].value("loss_pct", 0.0) > 10.0) hints.push_back("high packet loss - weak Wi-Fi or interference");
@@ -290,6 +345,61 @@ Result<nlohmann::json> GcsApp::diagnostics(std::string_view ref) const {
   if (!mod.is_null() && (mod["health"].get<int>() & 1) == 0) hints.push_back("rs_air cannot talk to its flight controller");
   j["hints"] = hints;
   return j;
+}
+
+void GcsApp::preflight(std::string_view ref, std::function<void(Result<std::vector<PreflightCheck>>)> done) {
+  auto* v = fleet_->find(ref);
+  if (!v) {
+    done(fail(make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", std::string(ref))));
+    return;
+  }
+  struct Run {
+    uint8_t sysid{0};
+    std::map<std::string, float> params;
+    size_t waiting{0};
+    bool finished{false};
+    std::function<void(Result<std::vector<PreflightCheck>>)> done;
+  };
+  auto run = std::make_shared<Run>();
+  run->sysid = v->config().id.sysid;
+  run->done = std::move(done);
+  const auto finish = [this, run] {
+    run->finished = true;
+    auto* x = fleet_->find(std::to_string(run->sysid));
+    if (!x) {
+      run->done(fail(make_error(ErrorCode::kNotFound, "the vehicle was removed during the check")));
+      return;
+    }
+    const auto rep = gateway_->link_report({run->sysid});
+    PreflightInput in;
+    in.view = fleet::VehicleView{&x->config(), x->telemetry(), rep.state, 0, -1, rep.uplink};
+    if (!rep.transports.empty()) {
+      in.view.link_loss_pct = rep.transports[0].loss_pct;
+      in.view.rtt_ms = rep.transports[0].rtt_ms;
+    }
+    in.duplicate_gcs = gateway_->peer_diagnostics({run->sysid}).value("duplicate_gcs", false);
+    in.params = run->params;
+    in.module = desk_->module(run->sysid);
+    in.now = sched_->now();
+    run->done(evaluate_preflight(in, opts_.config.policy));
+  };
+  // Nothing would answer: report at once instead of after every read has timed out.
+  if (!v->telemetry()->connected || gateway_->link_report({run->sysid}).uplink == comms::UplinkState::kBlocked) {
+    finish();
+    return;
+  }
+  run->waiting = preflight_params().size();
+  for (const auto& name : preflight_params()) {
+    v->get_param(name, [run, name, finish](Result<float> r) {
+      if (run->finished) return;
+      if (r) run->params[name] = *r;
+      --run->waiting;
+      // Firmware has only one of the two arming parameters and never answers for the other: do not wait for it.
+      const bool arming = run->params.contains("ARMING_SKIPCHK") || run->params.contains("ARMING_CHECK");
+      const size_t answered = run->params.size();
+      if (run->waiting == 0 || (arming && answered + 1 == preflight_params().size())) finish();
+    });
+  }
 }
 
 void GcsApp::start_discovery() {
@@ -429,13 +539,14 @@ void GcsApp::rebuild_snapshot() {
     r.telem = v->telemetry();
     const auto rep = gateway_->link_report({c.id.sysid});
     r.link = rep.state;
+    r.uplink = rep.uplink;
     for (const auto& t : rep.transports) {
       if (t.transport == comms::Transport::kIp) {
         r.loss_pct = t.loss_pct;
         r.rtt_ms = t.rtt_ms;
       }
     }
-    r.health = fleet::assess_health({&c, r.telem, r.link, r.loss_pct, r.rtt_ms}, opts_.config.policy.health, now);
+    r.health = fleet::assess_health({&c, r.telem, r.link, r.loss_pct, r.rtt_ms, r.uplink}, opts_.config.policy.health, now);
     r.safety = failsafe_->level(c.id);
     if (r.telem->heartbeats > 0) r.heartbeat_age_s = std::chrono::duration<double>(now - r.telem->last_heartbeat).count();
     s->vehicles.push_back(std::move(r));

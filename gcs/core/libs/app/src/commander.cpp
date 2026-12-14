@@ -112,6 +112,17 @@ Result<Accepted> FleetCommander::takeoff(std::string_view v, float alt_m, const 
   if (alt_m > cfg_.policy.geofence.max_alt_m) {
     return fail(make_error(ErrorCode::kOutsideFence, "takeoff altitude above the ceiling").with("alt_m", fmt::format("{}", alt_m)));
   }
+  if (auto vs = fleet_.resolve(v)) {
+    for (const auto* x : *vs) {
+      // A vehicle that is not connected fails later with a clearer error than "position unknown".
+      if (!x->telemetry()->connected) continue;
+      if (auto st = fleet::check_start_position(*x->telemetry(), cfg_.policy.geofence, cfg_.policy.failsafe.fence_margin_m); !st) {
+        auto err = std::move(st.error()).with("vehicle", x->config().callsign);
+        audit("takeoff", v, a, {{"alt_m", alt_m}}, fail(err));
+        return fail(std::move(err));
+      }
+    }
+  }
   return dispatch("takeoff", v, Kind::kIntervention, a, {{"alt_m", alt_m}}, [&](vehicle::IVehicle& x, const auto& ctx) {
     mission_ = MissionState::kIdle;
     return x.takeoff(alt_m, ctx, reporter("takeoff", x.config().callsign, ctx.correlation_id));
@@ -220,6 +231,49 @@ Result<Accepted> FleetCommander::land(std::string_view v, const Actor& a) {
   return dispatch("land", v, Kind::kSafety, a, {}, [&](vehicle::IVehicle& x, const auto& ctx) {
     return x.land(ctx, reporter("land", x.config().callsign, ctx.correlation_id));
   });
+}
+
+Status FleetCommander::set_geofence(const GeofencePolicy& next, const Actor& a, const std::function<Status()>& apply) {
+  Status st = check_policy(Kind::kIntervention, a);
+  if (st) st = validate_geofence(next);
+  for (const auto& v : fleet_.all()) {
+    if (!st) break;
+    const auto t = v->telemetry();
+    if (!t->armed || t->alt_rel_m <= cfg_.policy.deconfliction.airborne_alt_m) continue;
+    if (!t->has_position || !geo::contains(next.polygon, {t->lat_deg, t->lon_deg}) || t->alt_rel_m > next.max_alt_m) {
+      st = fail(make_error(ErrorCode::kConflict, "an airborne drone would be outside the new geofence; land it first")
+                    .with("vehicle", v->config().callsign));
+    }
+  }
+  if (st) st = apply();
+  nlohmann::json corners = nlohmann::json::array();
+  for (const auto& p : next.polygon.vertices) corners.push_back({{"lat", p.lat_deg}, {"lon", p.lon_deg}});
+  const nlohmann::json params{{"max_alt_m", next.max_alt_m}, {"polygon", corners}};
+  audit("set_geofence", "", a, params, st);
+  if (st) {
+    auto e = make_event("GeofenceChanged", Severity::kWarn,
+                        fmt::format("geofence changed: {} corners, ceiling {:.0f} m", next.polygon.vertices.size(), next.max_alt_m));
+    e.actor = a.name;
+    e.correlation_id = a.correlation_id;
+    e.details = params;
+    events_.publish(std::move(e));
+  }
+  return st;
+}
+
+Result<Accepted> FleetCommander::upload_geofence(std::string_view v, const Actor& a) {
+  auto* x = fleet_.find(v);
+  if (x && x->telemetry()->armed) {
+    auto err = make_error(ErrorCode::kConflict, "the drone is armed; upload the geofence on the ground").with("vehicle", x->config().callsign);
+    audit("upload_geofence", v, a, {}, fail(err));
+    return fail(std::move(err));
+  }
+  return dispatch("upload_geofence", v, Kind::kIntervention, a, {{"corners", cfg_.policy.geofence.polygon.vertices.size()}},
+                  [&](vehicle::IVehicle& y, const auto& ctx) {
+                    const CommandId id{new_id("f")};
+                    y.upload_fence(cfg_.policy.geofence.polygon, reporter("upload_geofence", y.config().callsign, ctx.correlation_id));
+                    return id;
+                  });
 }
 
 Result<Accepted> FleetCommander::set_servo(std::string_view v, uint8_t ch, uint16_t pwm, const Actor& a) {

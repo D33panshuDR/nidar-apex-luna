@@ -63,6 +63,13 @@ class FleetCommander {
   /// then end the target vehicle's route first, so the operator always wins over a running route.
   void set_routes(RouteRunner* r) { routes_ = r; }
 
+  /// @brief Replace the geofence. Checks confirmation, the fence itself, and that no airborne vehicle would be
+  /// outside it (its failsafe would fire at once), then calls `apply`, which stores the fence.
+  /// @return kRejectedByPolicy, kInvalidArgument, kConflict (an airborne vehicle) or the error of `apply`
+  Status set_geofence(const GeofencePolicy& next, const Actor& a, const std::function<Status()>& apply);
+  /// @brief Write the current geofence polygon to one disarmed vehicle's autopilot. Does not change FENCE_* parameters.
+  Result<Accepted> upload_geofence(std::string_view vehicle, const Actor& a);
+
   Result<Accepted> hold(std::string_view vehicle, const Actor& a);
   Result<Accepted> rtl(std::string_view vehicle, const Actor& a);
   Result<Accepted> land(std::string_view vehicle, const Actor& a);

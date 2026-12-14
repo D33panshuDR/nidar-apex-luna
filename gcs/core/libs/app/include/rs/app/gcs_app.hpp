@@ -15,6 +15,7 @@
 
 #include "rs/app/commander.hpp"
 #include "rs/app/mission_desk.hpp"
+#include "rs/app/preflight.hpp"
 #include "rs/app/route_runner.hpp"
 #include "rs/comms/adapters.hpp"
 #include "rs/comms/gateway.hpp"
@@ -39,6 +40,7 @@ struct VehicleRow {
   comms::CompositeLinkState link{comms::CompositeLinkState::kNoLink};
   double loss_pct{0};
   double rtt_ms{-1};
+  comms::UplinkState uplink{comms::UplinkState::kUnknown};
   fleet::HealthReport health;
   safety::SafetyAction safety{safety::SafetyAction::kNone};
   double heartbeat_age_s{-1};
@@ -131,8 +133,14 @@ class GcsApp {
   Status add_vehicle(VehicleConfig vc, const std::string& actor);
   /// @brief Remove a vehicle while running. Refused while it is armed unless `force`.
   Status remove_vehicle(std::string_view ref, bool force, const std::string& actor);
+  /// @brief Use a new geofence from now on, and with `save` also write it to <config>/policy.yaml. Nothing changes
+  /// if any step fails. See FleetCommander::set_geofence for the checks.
+  Status set_geofence(GeofencePolicy next, bool save, const Actor& a);
   /// Everything the connection-debug panel shows for one vehicle (link, adapter, rs_air module, hints).
   Result<nlohmann::json> diagnostics(std::string_view ref) const;
+  /// @brief Run the pre-flight checklist for one vehicle. Reads parameters from the autopilot, so `done` is called
+  /// (on the executor) after up to the parameter read timeout. Changes nothing on the vehicle.
+  void preflight(std::string_view ref, std::function<void(Result<std::vector<PreflightCheck>>)> done);
   /// Systems heard but not in the fleet.
   std::vector<DiscoveredSystem> discovered() const;
   /// The current fleet as fleet.yaml text (also written to <run_dir>/fleet.yaml on every change).
@@ -146,6 +154,7 @@ class GcsApp {
   void rebuild_snapshot();
   Status bind_vehicle(const VehicleConfig& vc);
   void fleet_changed();
+  Status save_geofence(const GeofencePolicy& fence) const;
   void start_discovery();
   void discovery_receive();
 

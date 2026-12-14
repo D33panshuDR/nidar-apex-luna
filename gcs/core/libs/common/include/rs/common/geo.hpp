@@ -33,5 +33,7 @@ struct Polygon {
 bool contains(const Polygon& poly, const LatLon& p);
 // Distance from p to the nearest polygon edge, metres (always >= 0).
 double distance_to_boundary_m(const Polygon& poly, const LatLon& p);
+// No two edges cross or touch, apart from neighbours at their shared corner.
+bool is_simple(const Polygon& poly);
 
 }  // namespace rs::geo

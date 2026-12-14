@@ -188,6 +188,49 @@ TEST_F(GatewayTest, TimesyncReplyGivesRttSample) {
   EXPECT_GT(rep.transports[0].rtt_ms, 0.0);
 }
 
+TEST_F(GatewayTest, AnswerToAnOlderTimesyncStillCounts) {
+  make();
+  feed(3500ms);
+  std::vector<int64_t> asked;
+  for (const auto& m : test::parse({mocks[0]->sent.begin(), mocks[0]->sent.end()})) {
+    if (m.msgid == MAVLINK_MSG_ID_TIMESYNC) asked.push_back(mavlink_msg_timesync_get_ts1(&m));
+  }
+  ASSERT_GE(asked.size(), 3u);
+
+  mavlink_message_t reply;
+  mavlink_msg_timesync_pack(11, 1, &reply, 12345, asked[asked.size() - 2]);  // round trip > one period
+  mocks[0]->inject(veh.frame(reply));
+
+  EXPECT_GT(gw->link_report({11}).transports[0].rtt_ms, 1000.0);
+  EXPECT_EQ(gw->link_report({11}).uplink, UplinkState::kOk);
+}
+
+TEST_F(GatewayTest, BlockedUplinkIsReportedOnceWhileTelemetryStaysHealthy) {
+  make();
+
+  feed(12s);
+
+  EXPECT_EQ(gw->link_state({11}), CompositeLinkState::kIpHealthy);
+  EXPECT_EQ(gw->link_report({11}).uplink, UplinkState::kBlocked);
+  int events = 0;
+  for (const auto& e : bus.last(100)) events += e.type == "UplinkStateChanged" && e.severity == Severity::kError;
+  EXPECT_EQ(events, 1);
+}
+
+TEST_F(GatewayTest, AnotherGcsWithOurSysidIsCalledOut) {
+  make();
+  FakeVehicle mission_planner(255, 190);
+
+  mocks[0]->inject(mission_planner.heartbeat());
+
+  bool seen = false;
+  for (const auto& e : bus.last(100)) seen |= e.type == "DuplicateGcs" && e.vehicle == "D1";
+  EXPECT_TRUE(seen);
+  EXPECT_EQ(gw->peer_diagnostics({11})["duplicate_gcs"], true);
+  sched.advance(31s);
+  EXPECT_EQ(gw->peer_diagnostics({11})["duplicate_gcs"], false);  // switched off or reconfigured
+}
+
 }  // namespace rs::comms
 
 namespace rs::comms {

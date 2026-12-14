@@ -5,6 +5,7 @@
 #include <fmt/format.h>
 
 #include <atomic>
+#include <map>
 #include <thread>
 
 #include "fake_udp_drone.hpp"
@@ -30,6 +31,8 @@ class ApiTest : public ::testing::Test {
     o.config.profile.dev_service = dev;
     o.config.profile.interventions_need_confirm = !dev;
     o.config.policy.geofence.max_alt_m = 60;
+    o.config.policy.comms.link_up_after_s = 0.1;  // reach IP_HEALTHY quickly: parameters need it
+    o.config.policy.comms.recovering_hold_s = 0.1;
     VehicleConfig v;
     v.callsign = "D1";
     v.id = {11};
@@ -259,6 +262,102 @@ TEST_F(ApiTest, GotoGroupWithUnknownVehicleIsTypedError) {
 
   EXPECT_FALSE(ack.accepted());
   EXPECT_EQ(ack.error().code(), pb::EC_NOT_FOUND);
+}
+
+TEST_F(ApiTest, GeofenceSetIsValidatedAndReadBack) {
+  boot(true, 24596);
+  auto fleet = pb::FleetService::NewStub(ch);
+  const auto set = [&](std::vector<std::pair<double, double>> corners, double ceiling) {
+    pb::SetGeofenceRequest r;
+    for (const auto& [lat, lon] : corners) {
+      auto* v = r.mutable_fence()->add_polygon();
+      v->set_lat_deg(lat);
+      v->set_lon_deg(lon);
+    }
+    r.mutable_fence()->set_max_alt_m(ceiling);
+    grpc::ClientContext c;
+    pb::CommandAck ack;
+    EXPECT_TRUE(fleet->SetGeofence(&c, r, &ack).ok());
+    return ack;
+  };
+
+  const auto two_corners = set({{23.291, 77.273}, {23.291, 77.275}}, 40);
+  const auto good = set({{23.291, 77.273}, {23.291, 77.275}, {23.293, 77.275}}, 40);
+
+  EXPECT_EQ(two_corners.error().code(), pb::EC_INVALID_ARGUMENT);
+  ASSERT_TRUE(good.accepted()) << good.error().message();
+  grpc::ClientContext c;
+  pb::Geofence f;
+  ASSERT_TRUE(fleet->GetGeofence(&c, pb::Empty{}, &f).ok());
+  ASSERT_EQ(f.polygon_size(), 3);
+  EXPECT_DOUBLE_EQ(f.polygon(2).lat_deg(), 23.293);
+  EXPECT_DOUBLE_EQ(f.max_alt_m(), 40);
+}
+
+TEST_F(ApiTest, PreflightReadsParametersWithoutWaitingForTheOneThatDoesNotExist) {
+  boot(true, 24597);
+  std::atomic<bool> stop{false};
+  std::thread drone([&] {
+    app::FakeUdpDrone d(11, 24597);
+    for (int i = 0; !stop; ++i) {
+      if (i % 10 == 0) d.heartbeat();
+      for (const auto& m : d.receive()) {
+        if (m.msgid != MAVLINK_MSG_ID_PARAM_REQUEST_READ) continue;
+        char name[17] = {};
+        mavlink_msg_param_request_read_get_param_id(&m, name);
+        if (std::string_view(name) == "ARMING_CHECK") continue;  // new firmware: silence
+        mavlink_message_t reply;
+        mavlink_msg_param_value_pack(11, 1, &reply, name, 0, MAV_PARAM_TYPE_REAL32, 1, 0);
+        d.send(reply);
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+  });
+  auto fleet = pb::FleetService::NewStub(ch);
+  for (int i = 0; i < 100; ++i) {
+    grpc::ClientContext c;
+    pb::TelemetryBatch t;
+    ASSERT_TRUE(fleet->GetTelemetry(&c, pb::TelemetryFilter{}, &t).ok());
+    if (t.vehicles_size() == 1 && t.vehicles(0).link_state() == "IP_HEALTHY") break;
+    std::this_thread::sleep_for(50ms);
+  }
+  pb::PreflightRequest r;
+  r.mutable_vehicle()->set_vehicle("D1");
+  grpc::ClientContext c;
+  pb::PreflightReport rep;
+  const auto t0 = std::chrono::steady_clock::now();
+
+  const auto st = fleet->RunPreflight(&c, r, &rep);
+
+  const auto took = std::chrono::steady_clock::now() - t0;
+  stop = true;
+  drone.join();
+  ASSERT_TRUE(st.ok());
+  ASSERT_TRUE(rep.ok()) << rep.error().message();
+  EXPECT_EQ(rep.result(), "FAIL");  // the fake has no GPS
+  EXPECT_LT(took, 3s);
+  std::map<std::string, std::string> got;
+  for (const auto& k : rep.checks()) got[k.id()] = k.result();
+  EXPECT_EQ(got["arming_checks"], "PASS");  // ARMING_SKIPCHK = 0
+  EXPECT_EQ(got["gcs_failsafe"], "WARN");   // FS_GCS_ENABLE = 0
+}
+
+TEST_F(ApiTest, PreflightOfASilentOrUnknownVehicle) {
+  boot(true, 24598);
+  auto fleet = pb::FleetService::NewStub(ch);
+  pb::PreflightRequest r;
+  r.mutable_vehicle()->set_vehicle("D1");
+  grpc::ClientContext c1;
+  pb::PreflightReport silent;
+  ASSERT_TRUE(fleet->RunPreflight(&c1, r, &silent).ok());
+  EXPECT_TRUE(silent.ok());
+  EXPECT_EQ(silent.result(), "FAIL");
+
+  r.mutable_vehicle()->set_vehicle("D9");
+  grpc::ClientContext c2;
+  pb::PreflightReport unknown;
+  ASSERT_TRUE(fleet->RunPreflight(&c2, r, &unknown).ok());
+  EXPECT_EQ(unknown.error().code(), pb::EC_NOT_FOUND);
 }
 
 TEST_F(ApiTest, UpsertTargetAndAutoDispatchShowOnBoard) {

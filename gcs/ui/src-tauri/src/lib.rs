@@ -498,6 +498,65 @@ async fn diagnostics(core: CoreState<'_>, vehicle: String) -> Result<Value, Stri
 }
 
 #[tauri::command]
+async fn get_geofence(core: CoreState<'_>) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let f = c.get_geofence(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner();
+    serde_json::to_value(f).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct FenceVertexIn {
+    lat_deg: f64,
+    lon_deg: f64,
+}
+
+#[derive(Deserialize)]
+struct SetGeofenceIn {
+    polygon: Vec<FenceVertexIn>,
+    max_alt_m: f64,
+    save: bool,
+    confirmed: bool,
+}
+
+/// Replaces the fleet geofence (the core validates it); `save` also writes the core's policy.yaml.
+#[tauri::command]
+async fn set_geofence(core: CoreState<'_>, req: SetGeofenceIn) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let polygon = req.polygon.iter().map(|v| pb::FenceVertex { lat_deg: v.lat_deg, lon_deg: v.lon_deg }).collect();
+    let msg = pb::SetGeofenceRequest {
+        fence: Some(pb::Geofence { polygon, max_alt_m: req.max_alt_m }),
+        save: req.save,
+        confirmed: req.confirmed,
+    };
+    let ack = c.set_geofence(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+/// Writes the current geofence polygon to one drone's autopilot; the outcome arrives as an event.
+#[tauri::command]
+async fn upload_geofence(core: CoreState<'_>, vehicle: String, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::UploadGeofenceRequest { vehicle: vref(&vehicle), confirmed };
+    let ack = c.upload_geofence(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+/// Pre-flight checklist for one drone.
+#[tauri::command]
+async fn preflight(core: CoreState<'_>, vehicle: String) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let mut r = core.request(pb::PreflightRequest { vehicle: vref(&vehicle) }, "");
+    r.set_timeout(Duration::from_secs(12)); // reads parameters from the vehicle (the core gives up after 10 s)
+    let p = c.run_preflight(r).await.map_err(status_err)?.into_inner();
+    if !p.ok {
+        return Ok(json!({ "ok": false, "error": p.error.as_ref().map(error_json) }));
+    }
+    Ok(json!({ "ok": true, "result": p.result, "checks": p.checks }))
+}
+
+#[tauri::command]
 async fn discovered(core: CoreState<'_>) -> Result<Value, String> {
     let mut c = FleetServiceClient::new(core.channel().await?);
     let l = c.list_discovered(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner();
@@ -680,6 +739,10 @@ pub fn run() {
             add_vehicle,
             remove_vehicle,
             diagnostics,
+            get_geofence,
+            set_geofence,
+            upload_geofence,
+            preflight,
             discovered,
             export_fleet,
             goto_group,

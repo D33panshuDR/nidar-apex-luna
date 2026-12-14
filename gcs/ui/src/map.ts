@@ -1,8 +1,9 @@
 // Offline local map: flat-earth ENU around a reference point, auto-fitted to the fleet. No tiles, so it
 // works on a field laptop with no internet.
-import type { Route, DeliveryTask, Target, Telemetry } from "./api";
+import type { Geofence, Route, DeliveryTask, Target, Telemetry } from "./api";
 
 const R = 6378137;
+const NEAR_M = 2000;  // a fence farther away than this belongs to another field
 const SVG = "http://www.w3.org/2000/svg";
 // Vehicle identity colors. They avoid the status hues (green/amber/red in styles.css) so a drone's own color
 // is never read as a warning. Keep in step with the tokens there.
@@ -27,22 +28,34 @@ export class FleetMap {
   private cx = 0;
   private cy = 0;
   showTrails = true;
+  /** Geofence in use. */
+  fence: Geofence | null = null;
+  /** Corners being edited (drawn instead of `fence`), or null. */
+  fenceDraft: LatLon[] | null = null;
+  /** Half-width of the view in metres while editing; the operator zooms with the buttons. */
+  editRadiusM = 150;
 
   constructor(
     private svg: SVGSVGElement,
     private onSelect: (callsign: string) => void,
     private onClickPoint: (p: LatLon) => void,
     private onSelectTarget: (id: number) => void = () => {},
+    private onFenceCorner: (index: number) => void = () => {},
   ) {
     svg.addEventListener("click", (ev) => {
       const t = ev.target as Element;
+      const corner = t.closest?.(".fence-corner");
+      if (corner) {
+        this.onFenceCorner(Number(corner.getAttribute("data-i")));
+        return;
+      }
       const tgt = t.closest?.(".tgt");
-      if (tgt) {
+      if (tgt && !this.fenceDraft) {
         this.onSelectTarget(Number(tgt.getAttribute("data-tid")));
         return;
       }
       const veh = t.closest?.(".veh");
-      if (veh) {
+      if (veh && !this.fenceDraft) {
         this.onSelect(veh.getAttribute("data-id") ?? "");
         return;
       }
@@ -57,6 +70,12 @@ export class FleetMap {
   color(id: string): string {
     if (!this.colors.has(id)) this.colors.set(id, PALETTE[this.colors.size % PALETTE.length]);
     return this.colors.get(id)!;
+  }
+
+  /** True when the fence in use is around here rather than at some other field. */
+  fenceIsNear(): boolean {
+    if (!this.fence?.polygon.length || !this.ref) return true;
+    return Math.min(...this.fence.polygon.map((v) => Math.hypot(...this.toEnu(v.lat_deg, v.lon_deg)))) < NEAR_M;
   }
 
   private toEnu(lat: number, lon: number): [number, number] {
@@ -87,6 +106,7 @@ export class FleetMap {
         lon: homes.reduce((a, h) => a + h[1], 0) / homes.length,
       };
     }
+    if (!this.ref && this.fenceDraft?.length) this.ref = this.fenceDraft[0];
     const w = this.svg.clientWidth || 600;
     const h = this.svg.clientHeight || 400;
     this.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
@@ -109,6 +129,13 @@ export class FleetMap {
       if (r.state !== "ACTIVE" && r.state !== "PAUSED") continue;
       for (const w of r.waypoints) pts.push(this.toEnu(w.lat_deg, w.lon_deg));
     }
+    // A fence kilometres away (wrong field) must not shrink the fleet to a dot: say where it is instead.
+    const fence = (this.fenceDraft ?? this.fence?.polygon.map((v) => ({ lat: v.lat_deg, lon: v.lon_deg })) ?? [])
+      .map((p) => this.toEnu(p.lat, p.lon));
+    const fenceDist = fence.length ? Math.min(...fence.map(([e, n]) => Math.hypot(e, n))) : 0;
+    const fenceNear = fenceDist < NEAR_M;
+    if (fenceNear) pts.push(...fence);
+    if (this.fenceDraft) maxR = this.editRadiusM;
     for (const [e, n] of pts) maxR = Math.max(maxR, Math.abs(e) * 1.15, Math.abs(n) * 1.15);
     this.scale = Math.min(w, h) / 2 / maxR;
     this.cx = w / 2;
@@ -127,6 +154,21 @@ export class FleetMap {
     this.el("line", { class: "axis", x1: 0, y1: this.cy, x2: w, y2: this.cy });
     this.el("line", { class: "axis", x1: this.cx, y1: 0, x2: this.cx, y2: h });
     this.text(this.cx + 4, 14, "N", INK.faint);
+
+    // Geofence, behind everything else.
+    if (fence.length && fenceNear) {
+      const points = fence.map(([e, n]) => `${X(e)},${Y(n)}`).join(" ");
+      this.el("polygon", { class: `fence${this.fenceDraft ? " draft" : ""}`, points });
+      if (this.fenceDraft) {
+        fence.forEach(([e, n], i) => {
+          this.el("circle", { class: "fence-corner", "data-i": i, cx: X(e), cy: Y(n), r: 6 });
+          this.text(X(e) + 9, Y(n) + 4, String(i + 1), INK.accent);
+        });
+      }
+    } else if (fence.length) {
+      this.el("text", { class: "fence-far", x: 12, y: h - 12 }).textContent =
+        `the geofence is ${(fenceDist / 1000).toFixed(0)} km away: set it for this field`;
+    }
 
     // Routes (behind everything else): flown legs solid, the rest dashed, next waypoint ringed.
     for (const r of overlay.routes) {

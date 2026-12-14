@@ -66,4 +66,34 @@ double distance_to_boundary_m(const Polygon& poly, const LatLon& p) {
   return best;
 }
 
+bool is_simple(const Polygon& poly) {
+  if (poly.empty()) return false;
+  const size_t n = poly.vertices.size();
+  std::vector<Enu> v;
+  for (const auto& p : poly.vertices) v.push_back(to_enu(poly.vertices.front(), p));
+  const auto cross = [](const Enu& a, const Enu& b, const Enu& c) {
+    return (b.e - a.e) * (c.n - a.n) - (b.n - a.n) * (c.e - a.e);
+  };
+  const auto on_segment = [](const Enu& a, const Enu& b, const Enu& p) {
+    return std::min(a.e, b.e) <= p.e && p.e <= std::max(a.e, b.e) && std::min(a.n, b.n) <= p.n && p.n <= std::max(a.n, b.n);
+  };
+  const auto touch = [&](const Enu& a, const Enu& b, const Enu& c, const Enu& d) {
+    const double d1 = cross(a, b, c), d2 = cross(a, b, d), d3 = cross(c, d, a), d4 = cross(c, d, b);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+    return (d1 == 0 && on_segment(a, b, c)) || (d2 == 0 && on_segment(a, b, d)) || (d3 == 0 && on_segment(c, d, a)) ||
+           (d4 == 0 && on_segment(c, d, b));
+  };
+  for (size_t i = 0; i < n; ++i) {
+    const Enu &a = v[i], &b = v[(i + 1) % n], &c = v[(i + 2) % n];
+    if (std::hypot(b.e - a.e, b.n - a.n) < 0.01) return false;  // repeated corner
+    // Neighbouring edges share b; they overlap only when the second folds straight back.
+    if (cross(a, b, c) == 0 && (b.e - a.e) * (c.e - b.e) + (b.n - a.n) * (c.n - b.n) < 0) return false;
+    for (size_t j = i + 2; j < n; ++j) {
+      if (i == 0 && j == n - 1) continue;  // neighbours through the closing edge
+      if (touch(a, b, v[j], v[(j + 1) % n])) return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace rs::geo

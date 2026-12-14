@@ -59,6 +59,7 @@ struct CommsPolicy {
   double degraded_rtt_ms{1000.0};
   double loss_window_s{5.0};
   double timesync_period_s{1.0};
+  double uplink_timeout_s{5.0};
   double queue_ttl_s{5.0};
 };
 
@@ -127,5 +128,16 @@ struct Config {
 };
 
 Result<Config> load_config(const std::filesystem::path& dir, std::string_view profile);
+
+/// @brief Checks a geofence entered at runtime: 3 to kMaxFenceVertices corners in range, edges that do not cross,
+/// ceiling in (0, 120] m.
+/// @return kInvalidArgument naming the problem
+Status validate_geofence(const GeofencePolicy& fence);
+inline constexpr size_t kMaxFenceVertices = 70;
+
+/// @brief Returns the text of a policy.yaml with its `geofence` section replaced (or appended if it has none).
+/// Everything outside that section, comments included, stays byte for byte.
+/// @return kConfig if the result would not read back as the same fence
+Result<std::string> replace_geofence(std::string_view policy_yaml, const GeofencePolicy& fence);
 
 }  // namespace rs

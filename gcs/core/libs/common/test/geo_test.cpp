@@ -27,4 +27,12 @@ TEST(Geo, PolygonContainsAndBoundaryDistance) {
   EXPECT_NEAR(distance_to_boundary_m(sq, offset(o, 110, 0)), 10.0, 0.01);
 }
 
+TEST(Polygon, SimpleMeansNoCrossingEdgesOrRepeatedCorners) {
+  EXPECT_TRUE(is_simple({{{0, 0}, {0, 0.01}, {0.01, 0.01}, {0.01, 0}}}));
+  EXPECT_TRUE(is_simple({{{0, 0}, {0, 0.01}, {0.002, 0.005}, {0.01, 0.005}}}));       // concave
+  EXPECT_FALSE(is_simple({{{0, 0}, {0.01, 0.01}, {0, 0.01}, {0.01, 0}}}));            // bow tie
+  EXPECT_FALSE(is_simple({{{0, 0}, {0, 0.01}, {0, 0.01}, {0.01, 0}}}));               // repeated corner
+  EXPECT_FALSE(is_simple({{{0, 0}, {0, 0.01}, {0, 0.02}}}));                          // no area
+}
+
 }  // namespace rs::geo

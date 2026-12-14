@@ -202,6 +202,37 @@ class Gcs:
             raise CommandRejected(f"diag {v}", r.error)
         return json.loads(r.json)
 
+    def geofence(self) -> fleet.Geofence:
+        """The geofence rs_core uses now (an empty polygon means none)."""
+        return self.fleet.GetGeofence(common.Empty(), timeout=self.timeout_s)
+
+    def set_geofence(self, corners: Iterable[tuple[float, float]], max_alt_m: float, save: bool = False) -> common.CommandAck:
+        """Replace the geofence for the whole fleet, effective at once.
+
+        Args:
+            corners: 3 to 70 (lat, lon) pairs in order around the area, not closed.
+            max_alt_m: ceiling above home, at most 120 m.
+            save: also write the core's policy.yaml, so the fence survives a restart.
+
+        Raises:
+            CommandRejected: invalid fence, an airborne vehicle would be outside it, or it cannot be saved.
+        """
+        fence = fleet.Geofence(polygon=[fleet.FenceVertex(lat_deg=la, lon_deg=lo) for la, lo in corners], max_alt_m=max_alt_m)
+        req = fleet.SetGeofenceRequest(fence=fence, save=save, confirmed=self.confirmed)
+        return self._command("set geofence", self.fleet.SetGeofence, req, False, 0)
+
+    def upload_geofence(self, v: str, wait: bool = True, wait_s: float = 30) -> common.CommandAck:
+        """Write the current polygon to one disarmed vehicle's autopilot. FENCE_* parameters stay as they are."""
+        req = fleet.UploadGeofenceRequest(vehicle=self._ref(v), confirmed=self.confirmed)
+        return self._command(f"upload geofence {v}", self.fleet.UploadGeofence, req, wait, wait_s)
+
+    def preflight(self, v: str) -> fleet.PreflightReport:
+        """Run the pre-flight checklist for one vehicle (reads parameters: up to about 7 s)."""
+        r = self.fleet.RunPreflight(fleet.PreflightRequest(vehicle=self._ref(v)), timeout=12)
+        if not r.ok:
+            raise CommandRejected(f"preflight {v}", r.error)
+        return r
+
     def discovered(self) -> list[fleet.DiscoveredSystem]:
         return list(self.fleet.ListDiscovered(common.Empty(), timeout=self.timeout_s).systems)
 

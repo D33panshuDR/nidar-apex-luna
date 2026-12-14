@@ -18,7 +18,9 @@ class LinkHealthMonitor {
   void on_rx(TimePoint now, const mavlink_message_t& msg);
   void on_tx() { ++tx_msgs_; }
   void on_tx_error() { ++tx_errors_; }
-  void on_rtt_sample(double ms);
+  /// A TIMESYNC request was sent / answered: the only proof that the GCS -> vehicle direction works.
+  void on_probe(TimePoint now);
+  void on_rtt_sample(TimePoint now, double ms);
   void set_adapter_fault(bool fault) { adapter_fault_ = fault; }
   void set_decode_errors(uint64_t n) { decode_errors_ = n; }
 
@@ -28,6 +30,7 @@ class LinkHealthMonitor {
   TransportHealth snapshot(TimePoint now) const;
   double loss_pct(TimePoint now) const;
   std::optional<double> rtt_ms() const;
+  UplinkState uplink(TimePoint now) const;
 
  private:
   struct Bucket {
@@ -45,6 +48,8 @@ class LinkHealthMonitor {
   std::map<uint16_t, uint8_t> last_seq_;    // (sysid << 8 | compid) -> last seq
   std::deque<Bucket> buckets_;
   std::deque<double> rtts_;
+  std::optional<TimePoint> probing_since_;
+  std::optional<TimePoint> last_reply_;
   uint64_t rx_msgs_{0};
   uint64_t tx_msgs_{0};
   uint64_t tx_errors_{0};

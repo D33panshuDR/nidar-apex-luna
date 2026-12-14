@@ -54,6 +54,15 @@ TEST(Health, ReasonsAccumulateAndWorstWins) {
   EXPECT_EQ(assess_health({&v.cfg, v.telemetry(), v.link}, p, now).reasons, std::vector<std::string>{"not connected"});
 }
 
+TEST(Health, BlockedUplinkMakesAVehicleUnusable) {
+  FakeVehicle v("S1", 1);
+
+  const auto r = assess_health({&v.cfg, v.telemetry(), v.link, 0, -1, comms::UplinkState::kBlocked}, {}, v.t.last_heartbeat);
+
+  EXPECT_EQ(r.level, Health::kUnusable);
+  EXPECT_EQ(r.reasons, std::vector<std::string>{"commands not reaching the drone"});
+}
+
 TEST(Registry, ResolveByCallsignSysidAndGroups) {
   FleetRegistry r;
   r.add(std::make_unique<FakeVehicle>("S1", 1, VehicleRole::kScout));

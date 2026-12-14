@@ -163,6 +163,9 @@ Result<uint32_t> MissionDesk::dispatch(const DispatchRequest& r) {
   if (!(r.drop_alt_m >= 2.0f && r.drop_alt_m <= 30.0f)) {
     return fail(make_error(ErrorCode::kInvalidArgument, "drop altitude must be 2..30 m"));
   }
+  if (auto st = fleet::check_start_position(*v->telemetry(), fence_, fence_margin_m_); !st) {
+    return fail(std::move(st.error()));  // rs_air takes off by itself once it has the task
+  }
   if (auto st = fleet::check_geofence({r.lat, r.lon}, static_cast<float>(vc.band_m), fence_, fence_margin_m_); !st) {
     return fail(std::move(st.error()));
   }

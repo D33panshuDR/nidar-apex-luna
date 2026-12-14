@@ -46,6 +46,33 @@ TEST_F(LinkHealthTest, SequenceGapsGiveLossAndDegradedState) {
   EXPECT_EQ(h.evaluate(t), TransportState::kDegraded);
 }
 
+TEST_F(LinkHealthTest, UplinkIsBlockedWhenTelemetryFlowsButProbesGoUnanswered) {
+  LinkHealthMonitor h(pol, Transport::kIp, "udp");
+  TimePoint t = t0;
+  uint8_t seq = 0;
+  auto run = [&](Duration d, bool answered) {
+    for (const TimePoint end = t + d; t < end; t += 100ms) {
+      h.on_rx(t, msg(seq++));
+      h.on_probe(t);
+      if (answered) h.on_rtt_sample(t, 20);
+      h.evaluate(t);
+    }
+  };
+
+  run(4s, false);
+  EXPECT_EQ(h.uplink(t), UplinkState::kUnknown);  // not asked for uplink_timeout_s yet
+  run(2s, false);
+  EXPECT_EQ(h.uplink(t), UplinkState::kBlocked);
+  run(1s, true);
+  EXPECT_EQ(h.uplink(t), UplinkState::kOk);
+  EXPECT_TRUE(h.rtt_ms());
+  run(6s, false);
+  EXPECT_EQ(h.uplink(t), UplinkState::kBlocked);
+  EXPECT_FALSE(h.rtt_ms());                       // a stale round trip must not look healthy
+  EXPECT_EQ(h.evaluate(t), TransportState::kUp);  // the downlink itself is fine
+  EXPECT_EQ(h.uplink(t + 10s), UplinkState::kUnknown);  // silent vehicle: link loss, not an uplink fault
+}
+
 TEST(CompositeLinkState, RecoveringHoldsThenHealthy) {
   CommsPolicy pol;
   CompositeLinkStateMachine c(pol);

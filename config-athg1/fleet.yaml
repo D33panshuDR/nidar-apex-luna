@@ -1,0 +1,15 @@
+# Fleet definition (architecture_v2 doc 01 §2). Nothing about vehicles is hard-coded elsewhere.
+# SITL default location (CMAC, Canberra) until the venue is known.
+mission_origin: {lat: 23.292272, lon: 77.274127, alt_amsl_m: 584.0}
+
+gcs:
+  sysid: 255
+  compid: 190
+
+# 12 ft x 12 ft pad as a 3 x 3 grid; row 0 = north row, col 0 = west column, cell (1,1) = centre (kept free).
+pad:
+  center: {lat: 23.292272, lon: 77.274127}
+  cell_m: 1.22
+
+vehicles:
+  - {callsign: S1, sysid: 1,  role: scout,    udp_port: 14551, band_m: 10, pad_cell: [0, 1]}

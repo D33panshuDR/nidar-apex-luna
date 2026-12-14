@@ -75,7 +75,7 @@ class CommsGateway final : public ICommsPipeline {
     std::unique_ptr<IFrameCodec> codec;
     std::unique_ptr<LinkHealthMonitor> health;
     Transport transport;
-    uint64_t timesync_sent_ns{0};
+    std::deque<uint64_t> probes;  // send times (ns) of unanswered TIMESYNC requests, oldest first
     TimePoint last_timesync{};
   };
   struct Queued {
@@ -93,6 +93,8 @@ class CommsGateway final : public ICommsPipeline {
     // Cross-transport duplicate suppression (only when > 1 binding): key -> first seen.
     std::map<uint64_t, TimePoint> seen;
     std::set<uint8_t> unexpected_sysids;
+    std::optional<TimePoint> own_sysid_rx;  // another GCS with our sysid was last heard then
+    UplinkState uplink{UplinkState::kUnknown};  // last definite state (OK or BLOCKED), for change events
     uint64_t dup_cross_transport{0};
     uint64_t dropped_unexpected{0};
     bool enabled{true};
@@ -112,6 +114,8 @@ class CommsGateway final : public ICommsPipeline {
   std::vector<Transport> available(const Peer& peer) const;
   void report_delivery(MsgHandle h, DeliveryStatus s);
   void send_timesync(Peer& peer, Binding& b);
+  void update_uplink(Peer& peer);
+  static UplinkState uplink_of(const Peer& peer, TimePoint now);
   void flush_queue(Peer& peer);
   Peer* find(PeerId id);
   const Peer* find(PeerId id) const;

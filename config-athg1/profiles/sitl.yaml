@@ -1,0 +1,6 @@
+name: sitl
+dev_service: true
+interventions_need_confirm: false
+grpc_listen: 127.0.0.1:50051
+grpc_reflection: true
+log_level: info
