@@ -1,9 +1,11 @@
 // Offline local map: flat-earth ENU around a reference point, auto-fitted to the fleet. No tiles, so it
 // works on a field laptop with no internet.
 import type { Geofence, Route, DeliveryTask, Target, Telemetry } from "./api";
+import { signalCells, type SignalMetric, type SignalSample } from "./signal";
 
 const R = 6378137;
 const NEAR_M = 2000;  // a fence farther away than this belongs to another field
+const SIGNAL_CELL_PX = 9;
 const SVG = "http://www.w3.org/2000/svg";
 // Vehicle identity colors. They avoid the status hues (green/amber/red in styles.css) so a drone's own color
 // is never read as a warning. Keep in step with the tokens there.
@@ -28,6 +30,8 @@ export class FleetMap {
   private cx = 0;
   private cy = 0;
   showTrails = true;
+  /** Link samples to colour the map with, or null when the signal map is off. */
+  signal: { samples: SignalSample[]; metric: SignalMetric } | null = null;
   /** Geofence in use. */
   fence: Geofence | null = null;
   /** Corners being edited (drawn instead of `fence`), or null. */
@@ -135,6 +139,7 @@ export class FleetMap {
     const fenceDist = fence.length ? Math.min(...fence.map(([e, n]) => Math.hypot(e, n))) : 0;
     const fenceNear = fenceDist < NEAR_M;
     if (fenceNear) pts.push(...fence);
+    for (const s of this.signal?.samples ?? []) pts.push(this.toEnu(s.lat_deg, s.lon_deg));
     if (this.fenceDraft) maxR = this.editRadiusM;
     for (const [e, n] of pts) maxR = Math.max(maxR, Math.abs(e) * 1.15, Math.abs(n) * 1.15);
     this.scale = Math.min(w, h) / 2 / maxR;
@@ -168,6 +173,19 @@ export class FleetMap {
     } else if (fence.length) {
       this.el("text", { class: "fence-far", x: 12, y: h - 12 }).textContent =
         `the geofence is ${(fenceDist / 1000).toFixed(0)} km away: set it for this field`;
+    }
+
+    if (this.signal) {
+      const project = (lat: number, lon: number): [number, number] => {
+        const [e, n] = this.toEnu(lat, lon);
+        return [X(e), Y(n)];
+      };
+      for (const c of signalCells(this.signal.samples, this.signal.metric, project, SIGNAL_CELL_PX)) {
+        const r = this.el("rect", { class: `signal ${c.grade}`, x: c.x, y: c.y, width: SIGNAL_CELL_PX - 1, height: SIGNAL_CELL_PX - 1 });
+        const title = document.createElementNS(SVG, "title");
+        title.textContent = c.title;
+        r.appendChild(title);
+      }
     }
 
     // Routes (behind everything else): flown legs solid, the rest dashed, next waypoint ringed.

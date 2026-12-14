@@ -7,6 +7,8 @@
 
 #include <fmt/format.h>
 
+#include "rs/app/param_file.hpp"
+
 namespace rs::app {
 
 std::string_view to_string(MissionState s) {
@@ -302,6 +304,109 @@ void FleetCommander::get_param(std::string_view v, std::string name, vehicle::Pa
     return;
   }
   x->get_param(std::move(name), std::move(cb));
+}
+
+Result<Accepted> FleetCommander::ground_operation(
+    std::string_view action, std::string_view v, const Actor& a0, const nlohmann::json& params,
+    const std::function<Status(vehicle::IVehicle*, const Actor&, vehicle::Done)>& begin) {
+  Actor a = a0;
+  if (a.correlation_id.empty()) a.correlation_id = new_id("corr");
+  auto* x = v.empty() ? nullptr : fleet_.find(v);
+  Status st = check_policy(Kind::kIntervention, a);
+  if (st && !v.empty() && !x) st = fail(make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", std::string(v)));
+  if (st && x && x->telemetry()->armed) {
+    st = fail(make_error(ErrorCode::kConflict, "the drone is armed; this is only allowed on the ground").with("vehicle", x->config().callsign));
+  }
+  const std::string callsign = x ? x->config().callsign : "";
+  if (st) st = begin(x, a, reporter(std::string(action), callsign, a.correlation_id));
+  audit(action, v, a, params, st);
+  if (!st) return fail(std::move(st.error()));
+  return Accepted{a.correlation_id, a.correlation_id, {}};
+}
+
+Result<Accepted> FleetCommander::fetch_params(std::string_view v, const Actor& a0) {
+  Actor a = a0;
+  a.confirmed = true;  // a read
+  return ground_operation("fetch_params", v, a, {}, [](vehicle::IVehicle* x, const Actor&, vehicle::Done done) {
+    if (!x) return Status(fail(ErrorCode::kInvalidArgument, "name one vehicle"));
+    x->fetch_params(std::move(done));
+    return ok();
+  });
+}
+
+Result<Accepted> FleetCommander::reboot(std::string_view v, const Actor& a) {
+  return ground_operation("reboot", v, a, {}, [](vehicle::IVehicle* x, const Actor& who, vehicle::Done done) {
+    if (!x) return Status(fail(ErrorCode::kInvalidArgument, "name one vehicle"));
+    x->command_long({MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, {1}, 1, {who.name, who.correlation_id, vehicle::Priority::kMission}},
+                    [done](const vehicle::CommandOutcome& o) { done(o.status); });
+    return ok();
+  });
+}
+
+struct FleetCommander::ParamBatch {
+  VehicleId id;
+  std::string callsign;
+  std::vector<std::pair<std::string, float>> values;
+  Actor actor;
+  size_t at{0};
+  size_t applied{0};
+  int unreachable{0};  // failures to reach the vehicle in a row
+  nlohmann::json failed = nlohmann::json::array();
+};
+
+Result<Accepted> FleetCommander::set_params(std::string_view v, std::vector<std::pair<std::string, float>> values, const Actor& a) {
+  nlohmann::json params = nlohmann::json::object();
+  for (const auto& [name, value] : values) params[name] = value;
+  return ground_operation("set_params", v, a, params, [&](vehicle::IVehicle* x, const Actor& who, const vehicle::Done&) {
+    const auto bad = [](std::string why) { return Status(fail(ErrorCode::kInvalidArgument, std::move(why))); };
+    if (!x) return bad("name one vehicle");
+    if (values.empty()) return bad("no parameters given");
+    for (const auto& [name, value] : values) {
+      if (name.empty() || name.size() > 16) return bad("parameter names are 1-16 characters");
+      if (!std::isfinite(value)) return bad(name + " needs a finite value");
+      if (is_sysid_param(name)) return bad(name + " is the drone's own ID; use the sysid change, which keeps the fleet in step");
+    }
+    if (!batches_.insert(x->config().id).second) return Status(fail(ErrorCode::kConflict, "parameters are already being written to this drone"));
+    auto b = std::make_shared<ParamBatch>();
+    b->id = x->config().id;
+    b->callsign = x->config().callsign;
+    b->values = std::move(values);
+    b->actor = who;
+    next_param(b);
+    return ok();
+  });
+}
+
+void FleetCommander::next_param(const std::shared_ptr<ParamBatch>& b) {
+  auto* v = fleet_.find(b->id);
+  std::string stop;
+  if (!v) stop = "the drone was removed";
+  else if (v->telemetry()->armed) stop = "the drone was armed";
+  else if (b->unreachable >= 3) stop = "not sent: the drone does not answer";
+  if (stop.empty() && b->at < b->values.size()) {
+    const auto [name, value] = b->values[b->at++];
+    v->set_param(name, value, b->actor.name, [this, b, name](Result<float> r) {
+      if (r) {
+        ++b->applied;
+        b->unreachable = 0;
+      } else {
+        b->unreachable = r.error().code == ErrorCode::kDenied ? 0 : b->unreachable + 1;
+        b->failed.push_back({{"name", name}, {"error", r.error().message}});
+      }
+      next_param(b);
+    });
+    return;
+  }
+  for (; b->at < b->values.size(); ++b->at) b->failed.push_back({{"name", b->values[b->at].first}, {"error", stop}});
+  batches_.erase(b->id);
+  auto e = make_event("ParamsApplied", b->failed.empty() ? Severity::kInfo : Severity::kWarn,
+                      b->failed.empty() ? fmt::format("{}: {} parameters written", b->callsign, b->applied)
+                                        : fmt::format("{}: {} parameters written, {} not", b->callsign, b->applied, b->failed.size()));
+  e.vehicle = b->callsign;
+  e.actor = b->actor.name;
+  e.correlation_id = b->actor.correlation_id;
+  e.details = {{"applied", b->applied}, {"failed", b->failed}};
+  events_.publish(std::move(e));
 }
 
 Result<Accepted> FleetCommander::command_long(std::string_view v, uint16_t cmd, std::array<float, 7> params, const Actor& a) {

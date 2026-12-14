@@ -46,6 +46,9 @@ class IVehicle {
   virtual CommandId command_long(CommandRequest req, CommandCallback cb) = 0;
   virtual void get_param(std::string name, ParamCallback cb) = 0;
   virtual void set_param(std::string name, float value, std::string actor, ParamCallback cb) = 0;
+  /// Read every parameter into params(). See ParamService::fetch_all.
+  virtual void fetch_params(Done done) = 0;
+  virtual const ParamTable& params() const = 0;
   /// Replace the geofence stored on the autopilot (not the FENCE_* parameters). See FenceService::upload.
   virtual void upload_fence(geo::Polygon poly, Done done) = 0;
   virtual void request_streams() = 0;
@@ -85,6 +88,8 @@ class ArduCopterVehicle final : public IVehicle {
   CommandId command_long(CommandRequest req, CommandCallback cb) override;
   void get_param(std::string name, ParamCallback cb) override;
   void set_param(std::string name, float value, std::string actor, ParamCallback cb) override;
+  void fetch_params(Done done) override;
+  const ParamTable& params() const override { return params_.table(); }
   void upload_fence(geo::Polygon poly, Done done) override;
   void request_streams() override { telem_.request_streams(); }
   nlohmann::json dump() const override;

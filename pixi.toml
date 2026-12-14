@@ -99,6 +99,8 @@ ui-check = { cmd = "npx tsc --noEmit", cwd = "gcs/ui" }
 ui-lint = { cmd = "cargo clippy --all-targets -- -D warnings", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
 # Rust unit tests of the UI backend; ui-test-video also runs the receiver test that needs ffmpeg on PATH.
 ui-test = { cmd = "cargo test --lib", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
+# Unit tests of the UI's DOM-free TypeScript; Node runs it directly.
+ui-test-ts = { cmd = "node --test test/*.test.mjs", cwd = "gcs/ui" }
 ui-test-video = { cmd = "cargo test --lib stream -- --include-ignored", cwd = "gcs/ui/src-tauri", env = { PKG_CONFIG_PATH = "/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig" } }
 
 [activation.env]

@@ -177,6 +177,14 @@ bool FleetRegistry::restore(VehicleId id) {
   return true;
 }
 
+bool FleetRegistry::replace(VehicleId id, std::unique_ptr<vehicle::IVehicle> next) {
+  auto it = std::find_if(vehicles_.begin(), vehicles_.end(), [&](const auto& v) { return v->config().id == id; });
+  if (it == vehicles_.end()) return false;
+  it->swap(next);
+  replaced_.push_back(std::move(next));
+  return true;
+}
+
 const vehicle::IVehicle* FleetRegistry::find_retired(VehicleId id) const {
   for (const auto& v : retired_) {
     if (v->config().id == id) return v.get();

@@ -47,6 +47,11 @@ class CommsGateway final : public ICommsPipeline {
   /// destroying objects that queued handlers may still reference.
   Status set_peer_enabled(PeerId id, bool enabled);
   bool peer_enabled(PeerId id) const;
+  /// @brief Expect another sysid from a peer, keeping its adapters (and the port they are bound to). Link health starts
+  /// again and queued messages are dropped. @return kNotFound, or kConflict if `to` is a peer already
+  Status renumber_peer(PeerId from, PeerId to);
+  /// True if an autopilot with this sysid (not the peer's own) was heard on the peer's adapters within `within`.
+  bool stranger_heard(PeerId id, uint8_t sysid, Duration within) const;
   /// Diagnostics for one peer: per-transport health, adapter counters, peer endpoint, unexpected sysids.
   nlohmann::json peer_diagnostics(PeerId id) const;
   void set_tap(IMessageTap* tap) { tap_ = tap; }
@@ -93,6 +98,7 @@ class CommsGateway final : public ICommsPipeline {
     // Cross-transport duplicate suppression (only when > 1 binding): key -> first seen.
     std::map<uint64_t, TimePoint> seen;
     std::set<uint8_t> unexpected_sysids;
+    std::map<uint8_t, TimePoint> strange_autopilots;  // unexpected sysid -> last autopilot heartbeat
     std::optional<TimePoint> own_sysid_rx;  // another GCS with our sysid was last heard then
     UplinkState uplink{UplinkState::kUnknown};  // last definite state (OK or BLOCKED), for change events
     uint64_t dup_cross_transport{0};
@@ -106,6 +112,7 @@ class CommsGateway final : public ICommsPipeline {
   };
 
   Status start_peer(Peer& peer);
+  void reset_link(Peer& peer);
   nlohmann::json peer_json(const Peer& p, TimePoint now) const;
   void on_frame(Peer& peer, Binding& b, std::span<const uint8_t> bytes);
   void on_message(Peer& peer, Binding& b, const mavlink_message_t& msg);

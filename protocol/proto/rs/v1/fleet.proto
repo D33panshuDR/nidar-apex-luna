@@ -9,7 +9,10 @@ message VehicleInfo {
   float band_m = 4;
   uint32 kit_slots = 5;
 }
-message VehicleList { repeated VehicleInfo vehicles = 1; }
+message VehicleList {
+  repeated VehicleInfo vehicles = 1;
+  uint32 gcs_sysid = 2;         // this ground station's own MAVLink ID
+}
 
 message Telemetry {
   string callsign = 1;
@@ -117,6 +120,50 @@ message PreflightReport {
   repeated PreflightCheck checks = 4;
 }
 
+// ---- MAVLink system IDs
+message ChangeSysidRequest {
+  VehicleRef vehicle = 1;
+  uint32 sysid = 2;             // 1..254, not the GCS sysid, not used by another drone
+  bool save = 3;                // also edit <config>/fleet.yaml
+  bool confirmed = 4;
+}
+message ChangeGcsSysidRequest { uint32 sysid = 1; bool confirmed = 2; }  // 1..255
+
+// ---- signal map: one sample per second and drone while it moves
+message SignalRequest {
+  uint64 after_seq = 1;         // only newer samples
+  string vehicle = 2;           // "" = all; applies to the bands only
+  float band_width_m = 3;       // default 25 when 0
+}
+message SignalSample {
+  uint64 seq = 1;
+  int64 ts_unix_ms = 2;
+  string vehicle = 3;
+  double lat_deg = 4;
+  double lon_deg = 5;
+  float alt_rel_m = 6;
+  float distance_m = 7;         // from the pad centre
+  optional float rssi_dbm = 8;  // Wi-Fi level at the drone, as reported by rs_air
+  float loss_pct = 9;
+  float rtt_ms = 10;            // -1 = unknown
+  bool link = 11;               // false: the link went down here (last position received)
+}
+message SignalBand {
+  float from_m = 1;
+  float to_m = 2;
+  uint32 samples = 3;
+  uint32 link_losses = 4;
+  optional float rssi_avg_dbm = 5;
+  optional float rssi_min_dbm = 6;
+  float loss_avg_pct = 7;
+  float rtt_avg_ms = 8;         // -1 = unknown
+}
+message SignalData {
+  repeated SignalSample samples = 1;
+  repeated SignalBand bands = 2;  // over all samples in memory, by distance
+  uint64 first_seq = 3;           // oldest sample in memory, 0 = none: a client drops everything older
+}
+
 service FleetService {
   rpc ListVehicles(Empty) returns (VehicleList);
   rpc AddVehicle(AddVehicleRequest) returns (CommandAck);
@@ -132,6 +179,15 @@ service FleetService {
   // The outcome is an OperationResult event ("upload_geofence").
   rpc UploadGeofence(UploadGeofenceRequest) returns (CommandAck);
   rpc RunPreflight(PreflightRequest) returns (PreflightReport);  // reads parameters: up to ~7 s
+  // Writes the new ID to one disarmed drone, restarts its autopilot unless that switches at once, and moves the fleet
+  // entry once the drone is heard with it (up to ~100 s). The outcome is an OperationResult event ("change_sysid"). A drone that already talks with
+  // the new ID on its port is taken over as it is.
+  rpc ChangeSysid(ChangeSysidRequest) returns (CommandAck);
+  // Writes a new GCS ID to every connected drone and to <config>/fleet.yaml; rs_core uses it after a restart.
+  // The outcome is an OperationResult event ("change_gcs_sysid").
+  rpc ChangeGcsSysid(ChangeGcsSysidRequest) returns (CommandAck);
+  rpc GetSignal(SignalRequest) returns (SignalData);
+  rpc ClearSignal(Empty) returns (CommandAck);            // the run's signal.csv keeps everything
   rpc GetTelemetry(TelemetryFilter) returns (TelemetryBatch);
   rpc StreamTelemetry(TelemetryFilter) returns (stream TelemetryBatch);  // default 4 Hz, max 10 Hz
 }

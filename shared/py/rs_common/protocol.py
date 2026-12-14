@@ -10,7 +10,8 @@ from enum import IntEnum, IntFlag
 
 from .dialect import rescueswarm as mav
 
-GCS_SYSID = 255
+GCS_SYSID = 255  # default; fleet.yaml gcs.sysid is what counts
+WIFI_RSSI_NAME = "WIFI_RSSI"  # NAMED_VALUE_FLOAT: Wi-Fi level at the drone, dBm (C++: signal_map.hpp)
 COMPANION_COMPID = mav.MAV_COMP_ID_ONBOARD_COMPUTER  # 191
 RS_AIR_VERSION = 1_00  # major*100 + minor
 

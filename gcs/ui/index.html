@@ -19,6 +19,7 @@
         <button class="tab active" role="tab" aria-selected="true" data-tab="ops">Operations</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="streams">Streams</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="console">Console</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="params">Parameters</button>
       </nav>
       <button id="conn" class="pill" title="Click to change the rs_core address">connecting…</button>
       <span id="profile" class="pill muted">profile ?</span>
@@ -40,6 +41,15 @@
             <div class="spacer"></div>
             <button class="btn tiny" id="fence-edit" title="Draw, paste or walk the corners of the geofence">Edit fence</button>
             <label class="muted small"><input type="checkbox" id="trails" checked /> trails</label>
+            <label class="muted small" title="Link quality where the drones have been"><input type="checkbox" id="signal" /> signal</label>
+          </div>
+          <div id="signal-bar" class="fence-bar small hidden">
+            <label>show <select id="signal-metric"><option value="rssi">Wi-Fi level</option><option value="loss">packet loss</option><option value="rtt">round trip</option></select></label>
+            <label>drone <select id="signal-vehicle"></select></label>
+            <span id="signal-legend" class="signal-legend"></span>
+            <div class="spacer"></div>
+            <button class="btn tiny" id="signal-range" title="Link quality by distance from the pad">By distance…</button>
+            <button class="btn tiny" id="signal-clear" title="Start a new map; signal.csv in the run directory keeps everything">Clear</button>
           </div>
           <div id="fence-bar" class="fence-bar small hidden">
             <b id="fence-count">0 corners</b>
@@ -68,6 +78,7 @@
             </div>
             <div class="spacer"></div>
             <button class="btn tiny" id="discovered-btn" title="MAVLink systems the GCS hears that are not in the fleet">Discovered…</button>
+            <button class="btn tiny" id="gcs-id-btn" title="Change this ground station's MAVLink ID">GCS ID…</button>
             <button class="btn tiny" id="export-btn" title="Show the current fleet as fleet.yaml">Export</button>
             <button class="btn tiny primary" id="add-btn">+ Add drone</button>
           </div>
@@ -148,6 +159,35 @@
         <button id="console-run" class="btn" type="submit">Run</button>
         <button id="console-stop" class="btn" type="button" title="Stop the running command (Esc)">Stop</button>
       </form>
+    </main>
+
+    <main id="params-view" class="hidden" role="tabpanel" aria-label="Parameters">
+      <div class="streams-bar">
+        <span class="card-title-text">Parameters</span>
+        <label class="small">Drone <select id="param-vehicle"></select></label>
+        <button id="param-read" class="btn" title="Read every parameter; the drone must be disarmed">Read from drone</button>
+        <span class="muted small" id="param-status"></span>
+        <div class="spacer"></div>
+        <button id="param-reboot" class="btn" title="Some parameters take effect only after a restart">Restart autopilot…</button>
+        <button id="param-save" class="btn" title="Save this drone's parameters in the core's config/params folder">Save as preset…</button>
+      </div>
+      <div class="streams-bar">
+        <input id="param-search" placeholder="search, e.g. fence alt" aria-label="Search parameters" spellcheck="false" />
+        <label class="small"><input type="checkbox" id="param-changed" /> only changes</label>
+        <select id="param-preset" aria-label="Preset"></select>
+        <button id="param-compare" class="btn" title="Stage what the preset has different">Compare</button>
+        <button id="param-open" class="btn" title="Compare with a Mission Planner .param file">Compare with file…</button>
+        <input type="file" id="param-file" accept=".param,.parm,.params,.txt" class="hidden" />
+        <div class="spacer"></div>
+        <button id="param-clear" class="btn">Discard changes</button>
+        <button id="param-write" class="btn primary" disabled>Write changes</button>
+      </div>
+      <div class="param-body">
+        <div class="table-wrap">
+          <table id="params"><thead><tr><th>Name</th><th>On the drone</th><th>New value</th><th></th></tr></thead><tbody id="param-rows"></tbody></table>
+        </div>
+        <div class="param-side"><b class="small">Written this session</b><ol id="param-log"></ol></div>
+      </div>
     </main>
 
     <div id="toasts" aria-live="polite"></div>

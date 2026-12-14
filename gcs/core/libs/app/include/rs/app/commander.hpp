@@ -7,7 +7,9 @@
 //  * every request is audited (who, what, target, accepted / why not)
 //  * returns at once with ids; the outcome arrives as CommandResult events carrying the correlation id
 
+#include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -76,6 +78,21 @@ class FleetCommander {
   Result<Accepted> set_servo(std::string_view vehicle, uint8_t ch, uint16_t pwm, const Actor& a);
   Result<Accepted> set_param(std::string_view vehicle, std::string name, float value, const Actor& a);
   void get_param(std::string_view vehicle, std::string name, vehicle::ParamCallback cb);
+  /// @brief Read every parameter of one disarmed vehicle into IVehicle::params(). The outcome is an OperationResult
+  /// event ("fetch_params"). Changes nothing on the vehicle, so it needs no confirmation.
+  Result<Accepted> fetch_params(std::string_view vehicle, const Actor& a);
+  /// @brief Write several parameters to one disarmed vehicle, one after the other, each verified. Refused ones do not
+  /// stop the rest; arming, removal or three failures to reach the vehicle in a row do. The outcome is a ParamsApplied
+  /// event with `applied` and `failed` [{name, error}].
+  /// @return kRejectedByPolicy, kNotFound, kConflict (armed, or a batch is running) or kInvalidArgument (bad name or
+  /// value, or the vehicle's own sysid: see GcsApp::change_sysid)
+  Result<Accepted> set_params(std::string_view vehicle, std::vector<std::pair<std::string, float>> values, const Actor& a);
+  /// @brief Restart one disarmed vehicle's autopilot, as some parameters need.
+  Result<Accepted> reboot(std::string_view vehicle, const Actor& a);
+  /// @brief Checks for an operation on one vehicle (or, with "", on none in particular) that the caller carries out:
+  /// confirmation, that the vehicle exists and is disarmed, then `begin`. Audited under `action`.
+  Result<Accepted> ground_operation(std::string_view action, std::string_view vehicle, const Actor& a, const nlohmann::json& params,
+                                    const std::function<Status(vehicle::IVehicle*, const Actor&, vehicle::Done)>& begin);
   Result<Accepted> command_long(std::string_view vehicle, uint16_t cmd, std::array<float, 7> params, const Actor& a);
 
   Result<Accepted> abort(bool land_all, const Actor& a);
@@ -93,6 +110,8 @@ class FleetCommander {
   Status check_policy(Kind kind, const Actor& a) const;
   void audit(std::string_view action, std::string_view target, const Actor& a, const nlohmann::json& params,
              const Status& result);
+  struct ParamBatch;
+  void next_param(const std::shared_ptr<ParamBatch>& b);
   vehicle::Done reporter(std::string op, std::string vehicle, std::string corr);
 
   fleet::FleetRegistry& fleet_;
@@ -104,6 +123,7 @@ class FleetCommander {
   IEventSink& events_;
   MissionState mission_{MissionState::kIdle};
   RouteRunner* routes_{nullptr};
+  std::set<VehicleId> batches_;  // vehicles with a parameter batch running
 };
 
 }  // namespace rs::app

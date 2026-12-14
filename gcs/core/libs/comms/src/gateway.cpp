@@ -153,13 +153,7 @@ Status CommsGateway::set_peer_enabled(PeerId id, bool enabled) {
     log_->info("peer disabled", {{"peer", p->name}});
     return ok();
   }
-  p->composite = std::make_unique<CompositeLinkStateMachine>(policy_);
-  for (auto& b : p->bindings) {
-    const auto caps = b.adapter->capabilities();
-    b.health = std::make_unique<LinkHealthMonitor>(policy_, caps.transport, caps.name);
-    b.probes.clear();
-  }
-  p->uplink = UplinkState::kUnknown;
+  reset_link(*p);
   p->enabled = true;
   if (started_) {
     if (auto st = start_peer(*p); !st) {
@@ -169,6 +163,40 @@ Status CommsGateway::set_peer_enabled(PeerId id, bool enabled) {
   }
   log_->info("peer enabled", {{"peer", p->name}});
   return ok();
+}
+
+void CommsGateway::reset_link(Peer& peer) {
+  peer.composite = std::make_unique<CompositeLinkStateMachine>(policy_);
+  for (auto& b : peer.bindings) {
+    const auto caps = b.adapter->capabilities();
+    b.health = std::make_unique<LinkHealthMonitor>(policy_, caps.transport, caps.name);
+    b.probes.clear();
+  }
+  peer.uplink = UplinkState::kUnknown;
+}
+
+Status CommsGateway::renumber_peer(PeerId from, PeerId to) {
+  auto it = peers_.find(from.sysid);
+  if (it == peers_.end()) return fail(make_error(ErrorCode::kNotFound, "unknown peer").with("sysid", std::to_string(from.sysid)));
+  if (peers_.contains(to.sysid)) return fail(make_error(ErrorCode::kConflict, "sysid already in use").with("sysid", std::to_string(to.sysid)));
+  auto node = peers_.extract(it);
+  node.key() = to.sysid;
+  Peer& p = *node.mapped();
+  p.id = to;
+  p.queue.clear();
+  p.unexpected_sysids.erase(to.sysid);
+  p.strange_autopilots.clear();
+  reset_link(p);
+  peers_.insert(std::move(node));
+  log_->info("peer renumbered", {{"peer", p.name}, {"from", std::to_string(from.sysid)}, {"to", std::to_string(to.sysid)}});
+  return ok();
+}
+
+bool CommsGateway::stranger_heard(PeerId id, uint8_t sysid, Duration within) const {
+  const Peer* p = find(id);
+  if (!p) return false;
+  const auto it = p->strange_autopilots.find(sysid);
+  return it != p->strange_autopilots.end() && sched_.now() - it->second <= within;
 }
 
 bool CommsGateway::peer_enabled(PeerId id) const {
@@ -239,6 +267,9 @@ void CommsGateway::on_message(Peer& peer, Binding& b, const mavlink_message_t& m
     // with the same sysid, crossed cables). Never mixed into the wrong vehicle.
     ++peer.dropped_unexpected;
     if (m.sysid == local_sysid_) peer.own_sysid_rx = sched_.now();
+    if (m.msgid == MAVLINK_MSG_ID_HEARTBEAT && mavlink_msg_heartbeat_get_autopilot(&m) != MAV_AUTOPILOT_INVALID) {
+      peer.strange_autopilots[m.sysid] = sched_.now();
+    }
     if (peer.unexpected_sysids.insert(m.sysid).second) {
       const bool ours = m.sysid == local_sysid_;
       auto e = make_event(ours ? "DuplicateGcs" : "UnexpectedSysid", Severity::kError,

@@ -107,7 +107,8 @@ TEST(MavlinkUtil, ToTextPrintsEveryFieldByName) {
 
 TEST(MavlinkUtil, ToTextPrintsCharArraysAsStringsAndRestoresTrimmedZeros) {
   mavlink_message_t m;
-  mavlink_msg_param_value_pack(1, 1, &m, "WPNAV_SPEED", 500.0F, MAV_PARAM_TYPE_REAL32, 900, 0);
+  const char id[16] = "WPNAV_SPEED";  // the pack function copies the whole field
+  mavlink_msg_param_value_pack(1, 1, &m, id, 500.0F, MAV_PARAM_TYPE_REAL32, 900, 0);
 
   EXPECT_EQ(to_text(m), "PARAM_VALUE {param_id: \"WPNAV_SPEED\", param_value: 500, param_type: 9, param_count: 900, param_index: 0}");
 }
@@ -117,7 +118,8 @@ TEST(MavlinkUtil, ToTextPrintsNumericArrays) {
   std::array<float, 58> data{};
   data[0] = 1.5F;
   data[1] = -2.0F;
-  mavlink_msg_debug_float_array_pack(1, 1, &m, 7, "x", 3, data.data());
+  const char name[10] = "x";
+  mavlink_msg_debug_float_array_pack(1, 1, &m, 7, name, 3, data.data());
 
   EXPECT_TRUE(to_text(m).starts_with("DEBUG_FLOAT_ARRAY {time_usec: 7, name: \"x\", array_id: 3, data: [1.5, -2, 0,"))
       << to_text(m);

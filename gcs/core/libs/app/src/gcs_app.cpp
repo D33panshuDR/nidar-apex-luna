@@ -6,8 +6,10 @@
 
 #include <asio.hpp>
 #include <fmt/format.h>
+#include <fmt/chrono.h>
 #include <yaml-cpp/yaml.h>
 
+#include "rs/common/text_file.hpp"
 #include "rs/comms/codecs.hpp"
 #include "rs/mavlink/tlog.hpp"
 
@@ -100,6 +102,20 @@ Status GcsApp::build() {
   routes_ = std::make_unique<RouteRunner>(*fleet_, *sched_, cfg, log_, *bus_);
   commander_->set_routes(routes_.get());
   desk_->set_route_check([this](uint8_t sysid) { return routes_->route_of(sysid); });
+  std::unique_ptr<std::ostream> signal_csv;
+  if (!opts_.run_dir.empty()) {
+    signal_csv = std::make_unique<std::ofstream>(opts_.run_dir / "signal.csv");
+    if (!*signal_csv) log_->error("cannot write signal.csv; the signal map works without it", {{"run_dir", opts_.run_dir.string()}});
+  }
+  signal_ = std::make_unique<SignalMap>(
+      *gateway_, *sched_, *fleet_, cfg.fleet.pad_center,
+      [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); },
+      std::move(signal_csv));
+  sysid_change_ = std::make_unique<SysidChange>(SysidChange::Deps{
+      *sched_, [this](VehicleId id) { return fleet_->find(id); },
+      [this](VehicleId old, uint8_t next) { return gateway_->stranger_heard({old.sysid}, next, 5s); },
+      [this](VehicleId old, uint8_t next) { return adopt_sysid(old, next, sysid_save_, sysid_actor_); },
+      log_->child({{"module", "sysid"}})});
   routes_->set_busy_check([this](uint8_t sysid) -> std::string {
     const auto t = desk_->active_task(sysid);
     return t ? fmt::format("vehicle has delivery task {}", *t) : "";
@@ -218,33 +234,183 @@ Status GcsApp::set_geofence(GeofencePolicy next, bool save, const Actor& a) {
 Status GcsApp::save_geofence(const GeofencePolicy& fence) const {
   if (opts_.config.dir.empty()) return fail(ErrorCode::kConfig, "no config directory to save the geofence in");
   const auto path = opts_.config.dir / "policy.yaml";
-  const auto io_error = [&](std::string what) { return fail(make_error(ErrorCode::kConfig, std::move(what)).with("path", path.string())); };
-  std::ifstream in(path, std::ios::binary);
-  const std::string text{std::istreambuf_iterator<char>(in), {}};
-  if (!in || text.empty()) return io_error("cannot read policy.yaml");
-  auto next = replace_geofence(text, fence);
+  const auto text = read_text_file(path);
+  if (!text) return fail(text.error());
+  if (text->empty()) return fail(make_error(ErrorCode::kConfig, "policy.yaml is empty").with("path", path.string()));
+  auto next = replace_geofence(*text, fence);
   if (!next) return fail(std::move(next.error()));
-  // Write beside it and rename, so a crash never leaves half a policy.
-  auto tmp = path;
-  tmp += ".tmp";
-  std::error_code ec;
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out << *next;
-    out.flush();
-    if (!out) {
-      std::filesystem::remove(tmp, ec);
-      return io_error("cannot write policy.yaml");
-    }
-  }
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) {
-    const std::string why = ec.message();
-    std::filesystem::remove(tmp, ec);
-    return io_error("cannot replace policy.yaml: " + why);
-  }
+  if (auto st = write_text_file(path, *next); !st) return st;
   log_->info("geofence saved", {{"path", path.string()}});
   return ok();
+}
+
+namespace {
+Result<const vehicle::ParamTable*> read_table(const fleet::FleetRegistry& fleet, std::string_view ref) {
+  const auto* v = fleet.find(ref);
+  if (!v) return fail(make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", std::string(ref)));
+  const auto& t = v->params();
+  if (t.state != vehicle::ParamTable::State::kReady) {
+    return fail(make_error(ErrorCode::kConflict, "read the drone's parameters first").with("vehicle", v->config().callsign));
+  }
+  return &t;
+}
+}  // namespace
+
+Result<std::pair<std::vector<ParamDiff>, size_t>> GcsApp::compare_params(std::string_view ref, const std::string& wanted, bool preset) const {
+  const auto table = read_table(*fleet_, ref);
+  if (!table) return fail(table.error());
+  std::string text = wanted;
+  if (preset) {
+    if (auto st = validate_preset_name(wanted); !st) return fail(st.error());
+    auto file = read_text_file(preset_path(opts_.config.dir, wanted));
+    if (!file) return fail(file.error());
+    text = std::move(*file);
+  }
+  const auto values = parse_params(text);
+  if (!values) return fail(values.error());
+  return std::pair{diff_params((*table)->values, *values), values->size()};
+}
+
+Result<std::string> GcsApp::export_params(std::string_view ref) const {
+  const auto table = read_table(*fleet_, ref);
+  if (!table) return fail(table.error());
+  const auto& t = **table;
+  if (t.received < t.expected) {
+    return fail(make_error(ErrorCode::kConflict, fmt::format("only {} of {} parameters were read; read them again", t.received, t.expected)));
+  }
+  return format_params(t.values, fmt::format("{} {:%Y-%m-%d %H:%M} UTC", fleet_->find(ref)->config().callsign,
+                                             std::chrono::floor<std::chrono::minutes>(std::chrono::system_clock::now())));
+}
+
+Status GcsApp::save_param_preset(std::string_view ref, std::string_view name, bool overwrite, const Actor& a) {
+  if (auto st = validate_preset_name(name); !st) return st;
+  if (opts_.config.dir.empty()) return fail(ErrorCode::kConfig, "no config directory to save presets in");
+  const auto text = export_params(ref);
+  if (!text) return fail(text.error());
+  const auto path = preset_path(opts_.config.dir, name);
+  std::error_code ec;
+  if (!overwrite && std::filesystem::exists(path, ec)) {
+    return fail(make_error(ErrorCode::kConflict, "a preset with this name exists").with("name", std::string(name)));
+  }
+  std::filesystem::create_directories(path.parent_path(), ec);
+  if (ec) return fail(make_error(ErrorCode::kConfig, "cannot create the presets directory: " + ec.message()).with("path", path.string()));
+  if (auto st = write_text_file(path, *text); !st) return st;
+  log_->info("parameter preset saved", {{"path", path.string()}, {"actor", a.name}});
+  return ok();
+}
+
+Status GcsApp::save_fleet(const std::function<Result<std::string>(std::string_view)>& change) const {
+  if (opts_.config.dir.empty()) return fail(ErrorCode::kConfig, "no config directory to save the fleet in");
+  const auto path = opts_.config.dir / "fleet.yaml";
+  const auto text = read_text_file(path);
+  if (!text) return fail(text.error());
+  const auto next = change(*text);
+  if (!next) return fail(next.error());
+  return write_text_file(path, *next);
+}
+
+Result<Accepted> GcsApp::change_sysid(std::string_view ref, uint32_t next, bool save, const Actor& a) {
+  return commander_->ground_operation(
+      "change_sysid", ref, a, {{"sysid", next}, {"save", save}}, [&](vehicle::IVehicle* v, const Actor& who, vehicle::Done done) {
+        const auto conflict = [](std::string why) { return Status(fail(ErrorCode::kConflict, std::move(why))); };
+        const auto gcs = opts_.config.fleet.gcs_sysid;
+        if (!v) return Status(fail(ErrorCode::kInvalidArgument, "name one vehicle"));
+        if (next < 1 || next > 254 || next == gcs) {
+          return Status(fail(ErrorCode::kInvalidArgument, fmt::format("sysid must be 1..254 and not the GCS sysid {}", gcs)));
+        }
+        const auto id = static_cast<uint8_t>(next);
+        const VehicleId old = v->config().id;
+        if (old.sysid == id) return Status(fail(ErrorCode::kInvalidArgument, "the drone already has this sysid"));
+        if (const auto* other = fleet_->find(VehicleId{id})) return conflict(fmt::format("{} already has sysid {}", other->config().callsign, next));
+        if (fleet_->find_retired({id})) return conflict("a drone with this sysid was removed earlier in this run; restart rs_core to reuse it");
+        for (const auto& o : fleet_->all()) {
+          if (o->config().id != old && gateway_->stranger_heard({o->config().id.sysid}, id, 10s)) {
+            return conflict(fmt::format("another drone with sysid {} is heard on the port of {}", next, o->config().callsign));
+          }
+        }
+        for (const auto& d : discovered()) {
+          if (d.sysid == id && d.messages > 0 && d.last_seen_age_s < 10) return conflict(fmt::format("another drone with sysid {} is heard on {}", next, d.heard_on));
+        }
+        if (desk_->active_task(old.sysid)) return conflict("the drone has a delivery task");
+        if (routes_->route_of(old.sysid)) return conflict("the drone has a route");
+        if (sysid_change_->busy()) return conflict("another sysid change is running");
+        sysid_actor_ = who;
+        sysid_save_ = save;
+        sysid_change_->start(old, id, who.name, std::move(done));
+        return ok();
+      });
+}
+
+Status GcsApp::adopt_sysid(VehicleId old, uint8_t next, bool save, const Actor& a) {
+  auto* v = fleet_->find(old);
+  if (!v) return fail(ErrorCode::kNotFound, "the drone was removed from the fleet");
+  if (auto st = gateway_->renumber_peer({old.sysid}, {next}); !st) return st;
+  auto link = faulty_.extract(old.sysid);
+  link.key() = next;
+  faulty_.insert(std::move(link));
+  runtime_configs_.push_back(v->config());
+  VehicleConfig& vc = runtime_configs_.back();
+  vc.id = {next};
+  fleet_->replace(old, std::make_unique<vehicle::ArduCopterVehicle>(vehicle::VehicleDeps{
+                           *gateway_, *sched_, vc, opts_.config.policy, opts_.config.fleet.gcs_sysid, opts_.config.fleet.gcs_compid, log_, *bus_}));
+  desk_->forget(old.sysid);
+  heartbeat_->set_peers(fleet_->peers());
+
+  // The drone has the new ID already, so a failed save must not undo the move: report it instead.
+  Status saved = ok();
+  if (save) saved = save_fleet([&](std::string_view text) { return replace_vehicle_sysid(text, vc.callsign, next); });
+  auto e = make_event("SysidChanged", saved ? Severity::kInfo : Severity::kWarn,
+                      fmt::format("{} now has sysid {} (was {}); rs_air on the drone needs it in its own fleet.yaml too{}", vc.callsign, next, old.sysid,
+                                  saved ? "" : ". NOT saved here: " + saved.error().message));
+  e.vehicle = vc.callsign;
+  e.actor = a.name;
+  e.correlation_id = a.correlation_id;
+  e.details = {{"old", old.sysid}, {"sysid", next}, {"saved", save && saved}};
+  if (!saved) log_->error("new sysid not saved", {{"error", saved.error().describe()}});
+  bus_->publish(std::move(e));
+  fleet_changed();
+  return ok();
+}
+
+Result<Accepted> GcsApp::change_gcs_sysid(uint32_t next, const Actor& a) {
+  return commander_->ground_operation("change_gcs_sysid", "", a, {{"sysid", next}}, [&](vehicle::IVehicle*, const Actor& who, vehicle::Done done) {
+    if (next < 1 || next > 255) return Status(fail(ErrorCode::kInvalidArgument, "sysid must be 1..255"));
+    const auto id = static_cast<uint8_t>(next);
+    if (const auto* other = fleet_->find(VehicleId{id})) {
+      return Status(fail(ErrorCode::kConflict, fmt::format("{} has sysid {}", other->config().callsign, next)));
+    }
+    if (gcs_sysid_busy_) return Status(fail(ErrorCode::kConflict, "a GCS sysid change is running"));
+    std::vector<VehicleId> reach;
+    nlohmann::json missed = nlohmann::json::array();
+    for (const auto& v : fleet_->all()) {
+      const auto t = v->telemetry();
+      if (t->armed) return Status(fail(ErrorCode::kConflict, v->config().callsign + " is armed; land every drone first"));
+      if (t->connected) reach.push_back(v->config().id);
+      else missed.push_back(v->config().callsign);
+    }
+    // Check the file before touching a drone.
+    if (auto st = save_fleet([](std::string_view text) { return Result<std::string>(std::string(text)); }); !st) return st;
+    gcs_sysid_busy_ = true;
+    write_gcs_sysid([this](VehicleId v) { return fleet_->find(v); }, std::move(reach), id, who.name,
+                    [this, id, who, missed]() -> Status {
+                      if (auto st = save_fleet([&](std::string_view text) { return replace_gcs_sysid(text, id); }); !st) return st;
+                      std::string names;
+                      for (const auto& n : missed) names += (names.empty() ? "" : ", ") + n.get<std::string>();
+                      auto e = make_event("GcsSysidSaved", Severity::kWarn,
+                                          fmt::format("GCS sysid {} saved: restart rs_core now, the drones no longer follow {}{}", id,
+                                                      opts_.config.fleet.gcs_sysid, names.empty() ? "" : ". Not connected, still to change: " + names));
+                      e.actor = who.name;
+                      e.correlation_id = who.correlation_id;
+                      e.details = {{"sysid", id}, {"old", opts_.config.fleet.gcs_sysid}, {"not_connected", missed}};
+                      bus_->publish(std::move(e));
+                      return ok();
+                    },
+                    [this, done](Status st) {
+                      gcs_sysid_busy_ = false;
+                      done(std::move(st));
+                    });
+    return ok();
+  });
 }
 
 std::string GcsApp::fleet_yaml() const {

@@ -28,6 +28,7 @@ from .link import BridgeLink, GcsLink, RouterLink
 from .store import StateStore
 from .stream.pipeline import build_commands, stream_port
 from .stream.streamer import Streamer, popen_spawner
+from .wifi import read_wifi_dbm
 
 logger = logging.getLogger("rs_air")
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,12 +70,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     origin = fleet.mission_origin.latlon()
     frame = LocalFrame(origin)
-    fci = MavlinkFci(args.fc, vehicle.sysid, origin)
-    link: GcsLink = BridgeLink(fci, gcs[0], gcs[1], vehicle.sysid) if gcs else RouterLink(fci)
+    ours = fleet.gcs.sysid
+    fci = MavlinkFci(args.fc, vehicle.sysid, origin, gcs_sysid=ours)
+    link: GcsLink = BridgeLink(fci, gcs[0], gcs[1], vehicle.sysid, gcs_sysid=ours) if gcs else RouterLink(fci, gcs_sysid=ours)
     store = StateStore(args.state_dir / vehicle.callsign)
     agent = Agent(vehicle, cfg, frame, fci, link, store, time.monotonic, time.time,
                   frame_source=make_frame_source(cfg, frame, time.monotonic) if vehicle.role == "scout" else None,
-                  hardware=make_delivery_hardware(cfg.delivery, vehicle.kits, fci) if vehicle.role == "delivery" else None)
+                  hardware=make_delivery_hardware(cfg.delivery, vehicle.kits, fci) if vehicle.role == "delivery" else None,
+                  # A GCS on this host means simulation: this computer's Wi-Fi says nothing about the drone.
+                  wifi_dbm=None if gcs and gcs[0] in ("127.0.0.1", "localhost") else read_wifi_dbm)
     streamer: Streamer | None = None
     if cfg.stream.enabled:
         port = stream_port(cfg.stream, vehicle.sysid)

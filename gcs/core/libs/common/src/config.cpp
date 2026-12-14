@@ -354,4 +354,73 @@ Result<std::string> replace_geofence(std::string_view text, const GeofencePolicy
   return out;
 }
 
+namespace {
+
+// The scalar's text in the file is replaced in place, found by the line and column the parser reports.
+Result<std::string> replace_int_scalar(std::string_view text, const YAML::Node& node, int value) {
+  const auto mark = node.Mark();
+  size_t pos = 0;
+  for (int line = 0; line < mark.line; ++line) {
+    pos = text.find('\n', pos);
+    if (pos == std::string_view::npos) return fail(ErrorCode::kConfig, "fleet.yaml: cannot locate the sysid");
+    ++pos;
+  }
+  pos += static_cast<size_t>(mark.column);
+  const std::string old = node.Scalar();
+  if (text.substr(std::min(pos, text.size()), old.size()) != old) {
+    return fail(ErrorCode::kConfig, "fleet.yaml: the sysid is not written as a plain number; edit the file by hand");
+  }
+  std::string out(text);
+  out.replace(pos, old.size(), std::to_string(value));
+  return out;
+}
+
+std::optional<YAML::Node> vehicle_entry(const YAML::Node& root, std::string_view callsign) {
+  for (const auto& v : root["vehicles"]) {
+    if (v["callsign"] && v["callsign"].as<std::string>() == callsign && v["sysid"]) return v;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+Result<std::string> replace_vehicle_sysid(std::string_view text, std::string_view callsign, uint8_t sysid) {
+  try {
+    const auto root = YAML::Load(std::string(text));
+    const auto entry = vehicle_entry(root, callsign);
+    if (!entry) return fail(make_error(ErrorCode::kNotFound, "fleet.yaml has no such drone").with("callsign", std::string(callsign)));
+    if (root["gcs"] && root["gcs"]["sysid"].as<int>(0) == sysid) return fail(ErrorCode::kConfig, "fleet.yaml uses this sysid for the GCS");
+    for (const auto& v : root["vehicles"]) {
+      if (v["sysid"].as<int>(0) == sysid && v["callsign"].as<std::string>("") != callsign) {
+        return fail(make_error(ErrorCode::kConfig, "fleet.yaml already uses this sysid").with("by", v["callsign"].as<std::string>("?")));
+      }
+    }
+    auto out = replace_int_scalar(text, (*entry)["sysid"], sysid);
+    if (!out) return out;
+    const auto back = vehicle_entry(YAML::Load(*out), callsign);
+    if (!back || (*back)["sysid"].as<int>(0) != sysid) return fail(ErrorCode::kConfig, "fleet.yaml does not read back after the edit");
+    return out;
+  } catch (const YAML::Exception& e) {
+    return fail(make_error(ErrorCode::kConfig, "fleet.yaml cannot be edited").with("error", e.what()));
+  }
+}
+
+Result<std::string> replace_gcs_sysid(std::string_view text, uint8_t sysid) {
+  try {
+    const auto root = YAML::Load(std::string(text));
+    if (!root["gcs"] || !root["gcs"]["sysid"]) return fail(ErrorCode::kNotFound, "fleet.yaml does not set gcs.sysid; add it by hand");
+    for (const auto& v : root["vehicles"]) {
+      if (v["sysid"].as<int>(0) == sysid) {
+        return fail(make_error(ErrorCode::kConfig, "fleet.yaml already uses this sysid").with("by", v["callsign"].as<std::string>("?")));
+      }
+    }
+    auto out = replace_int_scalar(text, root["gcs"]["sysid"], sysid);
+    if (!out) return out;
+    if (YAML::Load(*out)["gcs"]["sysid"].as<int>(0) != sysid) return fail(ErrorCode::kConfig, "fleet.yaml does not read back after the edit");
+    return out;
+  } catch (const YAML::Exception& e) {
+    return fail(make_error(ErrorCode::kConfig, "fleet.yaml cannot be edited").with("error", e.what()));
+  }
+}
+
 }  // namespace rs

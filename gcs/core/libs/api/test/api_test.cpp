@@ -360,6 +360,176 @@ TEST_F(ApiTest, PreflightOfASilentOrUnknownVehicle) {
   EXPECT_EQ(unknown.error().code(), pb::EC_NOT_FOUND);
 }
 
+// A drone with a few parameters, answering on its own thread for the life of the object.
+class ParamDrone {
+ public:
+  explicit ParamDrone(uint16_t port) : thread_([this, port] { run(port); }) {}
+  ~ParamDrone() {
+    stop_ = true;
+    thread_.join();
+  }
+
+ private:
+  void run(uint16_t port) {
+    app::FakeUdpDrone d(11, port);
+    std::map<std::string, float> params{{"COMPASS_OFS_X", 4}, {"FENCE_ENABLE", 0}, {"RTL_ALT", 1500}};
+    const auto value = [&](const std::string& name, uint16_t index) {
+      char id[16] = {};
+      std::copy(name.begin(), name.end(), id);
+      mavlink_message_t m;
+      mavlink_msg_param_value_pack(11, 1, &m, id, params.at(name), MAV_PARAM_TYPE_REAL32, static_cast<uint16_t>(params.size()), index);
+      d.send(m);
+    };
+    for (int i = 0; !stop_; ++i) {
+      if (i % 10 == 0) d.heartbeat();
+      for (const auto& m : d.receive()) {
+        char id[17] = {};
+        if (m.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_LIST) {
+          uint16_t n = 0;
+          for (const auto& [name, v] : params) value(name, n++);
+        } else if (m.msgid == MAVLINK_MSG_ID_PARAM_SET) {
+          mavlink_msg_param_set_get_param_id(&m, id);
+          if (!params.contains(id)) continue;
+          params[id] = mavlink_msg_param_set_get_param_value(&m);
+          value(id, 0xffff);
+        }
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+  }
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+};
+
+TEST_F(ApiTest, ParametersAreReadComparedAndWritten) {
+  boot(true, 24599);
+  ParamDrone drone(24599);
+  auto veh = pb::VehicleService::NewStub(ch);
+  const auto list = [&] {
+    pb::ParamListRequest r;
+    r.mutable_vehicle()->set_vehicle("D1");
+    r.set_with_values(true);
+    pb::ParamList l;
+    grpc::ClientContext c;
+    EXPECT_TRUE(veh->ListParams(&c, r, &l).ok());
+    return l;
+  };
+  const auto compare = [&](const std::string& text) {
+    pb::CompareParamsRequest r;
+    r.mutable_vehicle()->set_vehicle("D1");
+    r.set_text(text);
+    pb::ParamComparison d;
+    grpc::ClientContext c;
+    EXPECT_TRUE(veh->CompareParams(&c, r, &d).ok());
+    return d;
+  };
+  EXPECT_EQ(list().state(), "NONE");
+  EXPECT_EQ(compare("RTL_ALT,1\n").error().code(), pb::EC_CONFLICT);  // nothing read yet
+
+  for (int i = 0; i < 100 && list().state() != "READY"; ++i) {
+    pb::SimpleVehicleRequest r;
+    r.mutable_vehicle()->set_vehicle("D1");
+    pb::CommandAck ack;
+    grpc::ClientContext c;
+    ASSERT_TRUE(veh->FetchParams(&c, r, &ack).ok());  // refused until the link is up
+    std::this_thread::sleep_for(50ms);
+  }
+  const auto l = list();
+  ASSERT_EQ(l.state(), "READY") << l.last_error();
+  ASSERT_EQ(l.params_size(), 3);
+  EXPECT_GE(l.age_s(), 0);
+
+  const auto d = compare("RTL_ALT,2000\nFENCE_ENABLE,0\nCOMPASS_OFS_X,9\nNOPE,1\n");
+  ASSERT_TRUE(d.ok()) << d.error().message();
+  EXPECT_EQ(d.compared(), 4u);
+  ASSERT_EQ(d.diffs_size(), 3);
+  EXPECT_TRUE(d.diffs(0).unit_specific());
+  EXPECT_FALSE(d.diffs(1).has_current());
+  EXPECT_EQ(d.diffs(2).name(), "RTL_ALT");
+
+  pb::SetParamsRequest w;
+  w.mutable_vehicle()->set_vehicle("D1");
+  auto* p = w.add_params();
+  p->set_name("RTL_ALT");
+  p->set_value(2000);
+  pb::CommandAck ack;
+  grpc::ClientContext c;
+  ASSERT_TRUE(veh->SetParams(&c, w, &ack).ok());
+  ASSERT_TRUE(ack.accepted()) << ack.error().message();
+  for (int i = 0; i < 100 && compare("RTL_ALT,2000\n").diffs_size() != 0; ++i) std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(compare("RTL_ALT,2000\n").diffs_size(), 0);
+
+  pb::VehicleRef ref;
+  ref.set_vehicle("D1");
+  pb::ParamText text;
+  grpc::ClientContext c2;
+  ASSERT_TRUE(veh->ExportParams(&c2, ref, &text).ok());
+  EXPECT_NE(text.text().find("RTL_ALT,2000\n"), std::string::npos);
+}
+
+TEST_F(ApiTest, PresetsNeedAValidNameAndAReadList) {
+  boot(true, 24600);
+  auto veh = pb::VehicleService::NewStub(ch);
+  const auto save = [&](const char* name) {
+    pb::SaveParamPresetRequest r;
+    r.mutable_vehicle()->set_vehicle("D1");
+    r.set_name(name);
+    pb::CommandAck ack;
+    grpc::ClientContext c;
+    EXPECT_TRUE(veh->SaveParamPreset(&c, r, &ack).ok());
+    return ack.error().code();
+  };
+  EXPECT_EQ(save("../fleet"), pb::EC_INVALID_ARGUMENT);
+  EXPECT_EQ(save("good"), pb::EC_CONFIG);  // this core has no config directory
+}
+
+TEST_F(ApiTest, SysidChangesAreCheckedAndNeedConfirmationInCompetition) {
+  boot(false, 24601);
+  auto fleet = pb::FleetService::NewStub(ch);
+  const auto change = [&](uint32_t id, bool confirmed) {
+    pb::ChangeSysidRequest r;
+    r.mutable_vehicle()->set_vehicle("D1");
+    r.set_sysid(id);
+    r.set_confirmed(confirmed);
+    pb::CommandAck ack;
+    grpc::ClientContext c;
+    EXPECT_TRUE(fleet->ChangeSysid(&c, r, &ack).ok());
+    return ack.error().code();
+  };
+  EXPECT_EQ(change(21, false), pb::EC_REJECTED_BY_POLICY);
+  EXPECT_EQ(change(255, true), pb::EC_INVALID_ARGUMENT);
+
+  pb::ChangeGcsSysidRequest g;
+  g.set_sysid(254);
+  pb::CommandAck ack;
+  grpc::ClientContext c;
+  ASSERT_TRUE(fleet->ChangeGcsSysid(&c, g, &ack).ok());
+  EXPECT_EQ(ack.error().code(), pb::EC_REJECTED_BY_POLICY);
+
+  pb::VehicleList l;
+  grpc::ClientContext c2;
+  ASSERT_TRUE(fleet->ListVehicles(&c2, pb::Empty{}, &l).ok());
+  EXPECT_EQ(l.gcs_sysid(), 255u);
+}
+
+TEST_F(ApiTest, SignalMapIsEmptyWithoutPositionsAndCanBeCleared) {
+  boot(true, 24602);
+  auto fleet = pb::FleetService::NewStub(ch);
+  pb::SignalData d;
+  grpc::ClientContext c;
+  ASSERT_TRUE(fleet->GetSignal(&c, pb::SignalRequest{}, &d).ok());
+  EXPECT_EQ(d.samples_size() + d.bands_size(), 0);
+  EXPECT_EQ(d.first_seq(), 0u);
+  pb::CommandAck ack;
+  grpc::ClientContext c2;
+  ASSERT_TRUE(fleet->ClearSignal(&c2, pb::Empty{}, &ack).ok());
+  EXPECT_TRUE(ack.accepted());
+  pb::SignalRequest bad;
+  bad.set_band_width_m(0.1f);
+  grpc::ClientContext c3;
+  EXPECT_EQ(fleet->GetSignal(&c3, bad, &d).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+}
+
 TEST_F(ApiTest, UpsertTargetAndAutoDispatchShowOnBoard) {
   boot(true, 24592);
   auto tgt = pb::TargetService::NewStub(ch);

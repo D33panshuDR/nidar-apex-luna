@@ -1,6 +1,7 @@
 #pragma once
 // IVehicle double with directly settable telemetry; records what was asked of it.
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,9 +48,25 @@ class FakeVehicle final : public vehicle::IVehicle {
   CommandId return_to_launch(vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("rtl", std::move(d)); }
   CommandId land(vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("land", std::move(d)); }
   CommandId set_servo(uint8_t, uint16_t, vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("servo", std::move(d)); }
-  CommandId command_long(vehicle::CommandRequest, vehicle::CommandCallback) override { calls.push_back("command_long"); return CommandId{"c"}; }
-  void get_param(std::string, vehicle::ParamCallback cb) override { cb(1.f); }
-  void set_param(std::string, float v, std::string, vehicle::ParamCallback cb) override { cb(v); }
+  CommandId command_long(vehicle::CommandRequest r, vehicle::CommandCallback cb) override {
+    calls.push_back("command_long:" + std::to_string(r.command));
+    if (cb) cb({CommandId{"c"}, r.command, next_status, {}, 0, {}});
+    return CommandId{"c"};
+  }
+  // Like ArduPilot: an unknown name times out, a refused value comes back as kDenied.
+  void get_param(std::string n, vehicle::ParamCallback cb) override {
+    const auto it = table.values.find(n);
+    if (it == table.values.end()) cb(fail(ErrorCode::kTimeout, "no PARAM_VALUE"));
+    else cb(it->second);
+  }
+  void set_param(std::string n, float v, std::string, vehicle::ParamCallback cb) override {
+    calls.push_back("set:" + n);
+    if (const auto it = refuse.find(n); it != refuse.end()) return cb(fail(it->second, "refused"));
+    table.values[n] = v;
+    cb(v);
+  }
+  void fetch_params(vehicle::Done d) override { record("fetch_params", std::move(d)); }
+  const vehicle::ParamTable& params() const override { return table; }
   void upload_fence(geo::Polygon p, vehicle::Done d) override { fences.push_back(std::move(p)); record("upload_fence", std::move(d)); }
   void request_streams() override {}
   nlohmann::json dump() const override { return {}; }
@@ -57,6 +74,8 @@ class FakeVehicle final : public vehicle::IVehicle {
   VehicleConfig cfg;
   vehicle::Telemetry t;
   comms::CompositeLinkState link{comms::CompositeLinkState::kIpHealthy};
+  vehicle::ParamTable table;
+  std::map<std::string, ErrorCode> refuse;  // parameter -> error its set returns
   std::vector<std::string> calls;
   std::vector<vehicle::CommandContext> ctxs;
   std::vector<vehicle::GotoTarget> gotos;

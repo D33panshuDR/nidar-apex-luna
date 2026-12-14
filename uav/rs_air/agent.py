@@ -4,7 +4,8 @@ Per tick (``tick_hz``):
 
 1. ``fc.poll()`` - drains FC messages (and, through the link's pump, GCS messages);
 2. the role module steps (survey: detect/track/report; delivery: task state machine);
-3. periodic sends: companion HEARTBEAT to the FC (1 Hz), ``RS_MODULE_STATUS`` to the GCS (``status_hz``),
+3. periodic sends: companion HEARTBEAT to the FC (1 Hz), ``RS_MODULE_STATUS`` and the Wi-Fi level to the GCS
+   (``status_hz``),
    and ``RS_DELIVERY_STATUS`` (1 Hz while a task is active, plus on every phase change).
 
 The agent holds no I/O of its own: the FC, link, store and clocks are injected, so tests drive it with
@@ -21,6 +22,7 @@ from rs_common.config import AirConfig, FleetVehicle
 from rs_common.geo import LatLon, LocalFrame
 from rs_common.protocol import (
     RS_AIR_VERSION,
+    WIFI_RSSI_NAME,
     AirRole,
     DeliveryAction,
     DeliveryPhase,
@@ -47,13 +49,15 @@ GCS_HEARD_S = 3.0
 class Agent:
     def __init__(self, vehicle: FleetVehicle, cfg: AirConfig, frame: LocalFrame, fc: FlightController,
                  link: GcsLink, store: StateStore, clock: Callable[[], float], unix_time: Callable[[], float],
-                 frame_source: FrameSource | None = None, hardware: DeliveryHardware | None = None) -> None:
+                 frame_source: FrameSource | None = None, hardware: DeliveryHardware | None = None,
+                 wifi_dbm: Callable[[], float | None] | None = None) -> None:
         self.vehicle = vehicle
         self.cfg = cfg
         self.frame = frame
         self.fc = fc
         self.link = link
         self.clock = clock
+        self.wifi_dbm = wifi_dbm
         self.role = AirRole.SURVEY if vehicle.role == "scout" else AirRole.DELIVERY
         self._enc = new_mavlink(vehicle.sysid)
         self._started = clock()
@@ -143,3 +147,6 @@ class Agent:
         state = int(self.delivery.phase) if self.delivery is not None else 0
         self.link.send(self._enc.rs_module_status_encode(int(now - self._started), RS_AIR_VERSION, int(self.role),
                                                          int(self.health(fcs, now)), state))
+        level = self.wifi_dbm() if self.wifi_dbm is not None else None
+        if level is not None:
+            self.link.send(self._enc.named_value_float_encode(round((now - self._started) * 1000), WIFI_RSSI_NAME.encode(), level))

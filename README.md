@@ -86,6 +86,7 @@ Live video from the drones, the Streams tab, and a demo with a test video (`pixi
 | `pixi run ui-check` | TypeScript type check (`gcs/ui`, after `npm ci`) |
 | `pixi run ui-lint` | `cargo clippy -D warnings` for the Tauri backend |
 | `pixi run ui-test` | Rust unit tests of the Tauri backend |
+| `pixi run ui-test-ts` | Unit tests of the UI's TypeScript logic (Node) |
 | `pixi run ui-test-video` | The video receiver's tests, including one that streams through real ffmpeg (needs ffmpeg) |
 
 ## Configuration
@@ -93,6 +94,8 @@ Live video from the drones, the Streams tab, and a demo with a test video (`pixi
 | Item | Type | Default | Meaning |
 |---|---|---|---|
 | `config/fleet.yaml` | file | required | Drones: callsign, sysid, role, GCS UDP port, altitude band, kit servos |
+| `config/fleet.yaml`: `gcs.sysid` | int | `255` | The GCS's MAVLink ID; must match on the GCS and every drone's companion |
+| `config/params/<name>.param` | file | none | Parameter presets saved from the UI or `rsctl`, in Mission Planner's format |
 | `config/policy.yaml` | file | required | Comms timings, health limits, failsafe thresholds, deconfliction, geofence |
 | `config/profiles/<name>.yaml` | file | `sitl` | `dev`, `sitl`, `competition`: gRPC address, dev tools, confirmation of interventions |
 | `config/mission.yaml` | file | defaults | `rs_mission` fusion and dispatch settings |

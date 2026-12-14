@@ -256,6 +256,81 @@ class VehicleSvc final : public pb::VehicleService::Service {
     out->set_value(*v);
     return Status::OK;
   }
+  Status FetchParams(ServerContext* c, const pb::SimpleVehicleRequest* r, pb::CommandAck* ack) override {
+    return run(c, ack, r->confirmed(), [&](app::FleetCommander& fc, const app::Actor& a) { return fc.fetch_params(r->vehicle().vehicle(), a); });
+  }
+  Status Reboot(ServerContext* c, const pb::SimpleVehicleRequest* r, pb::CommandAck* ack) override {
+    return run(c, ack, r->confirmed(), [&](app::FleetCommander& fc, const app::Actor& a) { return fc.reboot(r->vehicle().vehicle(), a); });
+  }
+  Status SetParams(ServerContext* c, const pb::SetParamsRequest* r, pb::CommandAck* ack) override {
+    std::vector<std::pair<std::string, float>> values;
+    for (const auto& p : r->params()) values.emplace_back(p.name(), p.value());
+    return run(c, ack, r->confirmed(), [&](app::FleetCommander& fc, const app::Actor& a) { return fc.set_params(r->vehicle().vehicle(), values, a); });
+  }
+  Status ListParams(ServerContext*, const pb::ParamListRequest* r, pb::ParamList* out) override {
+    const auto table = app_.call([&]() -> std::optional<vehicle::ParamTable> {
+      const auto* v = app_.fleet().find(r->vehicle().vehicle());
+      return v ? std::optional(v->params()) : std::nullopt;
+    });
+    if (!table || !*table) {
+      fill_error(out->mutable_error(), table ? make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", r->vehicle().vehicle()) : table.error());
+      return Status::OK;
+    }
+    using State = vehicle::ParamTable::State;
+    const auto& t = **table;
+    out->set_ok(true);
+    out->set_state(t.state == State::kNone ? "NONE" : t.state == State::kLoading ? "LOADING" : "READY");
+    out->set_received(static_cast<uint32_t>(t.received));
+    out->set_expected(static_cast<uint32_t>(t.expected));
+    out->set_age_s(t.read_at == TimePoint{} ? -1 : std::chrono::duration<double>(std::chrono::steady_clock::now() - t.read_at).count());
+    out->set_last_error(t.error);
+    if (r->with_values()) {
+      for (const auto& [name, value] : t.values) {
+        auto* p = out->add_params();
+        p->set_name(name);
+        p->set_value(value);
+      }
+    }
+    return Status::OK;
+  }
+  Status CompareParams(ServerContext*, const pb::CompareParamsRequest* r, pb::ParamComparison* out) override {
+    const bool preset = r->has_preset();
+    const auto d = app_.call([&] { return app_.compare_params(r->vehicle().vehicle(), preset ? r->preset() : r->text(), preset); });
+    if (!d || !*d) {
+      fill_error(out->mutable_error(), d ? d->error() : d.error());
+      return Status::OK;
+    }
+    out->set_ok(true);
+    out->set_compared(static_cast<uint32_t>((*d)->second));
+    for (const auto& x : (*d)->first) {
+      auto* o = out->add_diffs();
+      o->set_name(x.name);
+      if (x.current) o->set_current(*x.current);
+      o->set_wanted(x.wanted);
+      o->set_unit_specific(x.unit_specific);
+    }
+    return Status::OK;
+  }
+  Status ExportParams(ServerContext*, const pb::VehicleRef* r, pb::ParamText* out) override {
+    auto t = app_.call([&] { return app_.export_params(r->vehicle()); });
+    if (!t || !*t) {
+      fill_error(out->mutable_error(), t ? t->error() : t.error());
+      return Status::OK;
+    }
+    out->set_ok(true);
+    out->set_text(std::move(**t));
+    return Status::OK;
+  }
+  Status ListParamPresets(ServerContext*, const pb::Empty*, pb::ParamPresetList* out) override {
+    const auto names = app_.call([&] { return app_.param_presets(); });
+    if (!names) return {grpc::StatusCode::UNAVAILABLE, names.error().describe()};
+    for (const auto& n : *names) out->add_names(n);
+    return Status::OK;
+  }
+  Status SaveParamPreset(ServerContext* c, const pb::SaveParamPresetRequest* r, pb::CommandAck* ack) override {
+    const auto a = actor(c, true);
+    return ack_status(flat(app_.call([&] { return app_.save_param_preset(r->vehicle().vehicle(), r->name(), r->overwrite(), a); })), ack);
+  }
 
  private:
   app::GcsApp& app_;
@@ -268,6 +343,7 @@ class FleetSvc final : public pb::FleetService::Service {
     // From the live registry (not the startup config) so runtime-added vehicles are listed.
     auto r = app_.call([&] {
       pb::VehicleList l;
+      l.set_gcs_sysid(app_.config().fleet.gcs_sysid);
       for (const auto& v : app_.fleet().all()) {
         const auto& c = v->config();
         auto* i = l.add_vehicles();
@@ -397,6 +473,56 @@ class FleetSvc final : public pb::FleetService::Service {
       o->set_detail(c.detail);
     }
     return Status::OK;
+  }
+  Status ChangeSysid(ServerContext* ctx, const pb::ChangeSysidRequest* r, pb::CommandAck* ack) override {
+    const auto a = actor(ctx, r->confirmed());
+    return to_ack(app_.call([&] { return app_.change_sysid(r->vehicle().vehicle(), r->sysid(), r->save(), a); }), ack, a.correlation_id);
+  }
+  Status ChangeGcsSysid(ServerContext* ctx, const pb::ChangeGcsSysidRequest* r, pb::CommandAck* ack) override {
+    const auto a = actor(ctx, r->confirmed());
+    return to_ack(app_.call([&] { return app_.change_gcs_sysid(r->sysid(), a); }), ack, a.correlation_id);
+  }
+  Status GetSignal(ServerContext*, const pb::SignalRequest* r, pb::SignalData* out) override {
+    const double width = r->band_width_m() > 0 ? r->band_width_m() : 25.0;
+    if (!(width >= 1 && width <= 10000)) return {grpc::StatusCode::INVALID_ARGUMENT, "band_width_m must be 1..10000"};
+    auto d = app_.call([&] {
+      pb::SignalData s;
+      const auto& all = app_.signal().samples();
+      if (!all.empty()) s.set_first_seq(all.front().seq);
+      for (const auto& x : all) {
+        if (x.seq <= r->after_seq()) continue;
+        auto* o = s.add_samples();
+        o->set_seq(x.seq);
+        o->set_ts_unix_ms(x.ts_unix_ms);
+        o->set_vehicle(x.callsign);
+        o->set_lat_deg(x.lat_deg);
+        o->set_lon_deg(x.lon_deg);
+        o->set_alt_rel_m(x.alt_rel_m);
+        o->set_distance_m(static_cast<float>(x.distance_m));
+        if (x.rssi_dbm) o->set_rssi_dbm(*x.rssi_dbm);
+        o->set_loss_pct(static_cast<float>(x.loss_pct));
+        o->set_rtt_ms(static_cast<float>(x.rtt_ms));
+        o->set_link(x.link);
+      }
+      for (const auto& b : app::signal_by_distance(all, r->vehicle(), width)) {
+        auto* o = s.add_bands();
+        o->set_from_m(static_cast<float>(b.from_m));
+        o->set_to_m(static_cast<float>(b.to_m));
+        o->set_samples(static_cast<uint32_t>(b.samples));
+        o->set_link_losses(static_cast<uint32_t>(b.link_losses));
+        if (b.rssi_avg_dbm) o->set_rssi_avg_dbm(*b.rssi_avg_dbm);
+        if (b.rssi_min_dbm) o->set_rssi_min_dbm(*b.rssi_min_dbm);
+        o->set_loss_avg_pct(static_cast<float>(b.loss_avg_pct));
+        o->set_rtt_avg_ms(static_cast<float>(b.rtt_avg_ms));
+      }
+      return s;
+    });
+    if (!d) return {grpc::StatusCode::UNAVAILABLE, d.error().describe()};
+    *out = std::move(*d);
+    return Status::OK;
+  }
+  Status ClearSignal(ServerContext*, const pb::Empty*, pb::CommandAck* ack) override {
+    return ack_status(app_.call([&] { app_.signal().clear(); }), ack);
   }
   Status GetTelemetry(ServerContext*, const pb::TelemetryFilter* f, pb::TelemetryBatch* out) override {
     fill(*app_.snapshot(), *f, out);

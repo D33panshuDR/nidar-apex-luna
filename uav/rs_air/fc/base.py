@@ -110,4 +110,4 @@ class FlightController(Protocol):
         """Agent liveness heartbeat (component 191) watched by the FC Lua watchdog."""
 
     def proxy_gcs_heartbeat(self) -> None:
-        """GCS heartbeat (sysid 255) — only while the GCS is really heard over LoRa (HeartbeatProxy)."""
+        """GCS heartbeat (the GCS's sysid) — only while the GCS is really heard over LoRa (HeartbeatProxy)."""

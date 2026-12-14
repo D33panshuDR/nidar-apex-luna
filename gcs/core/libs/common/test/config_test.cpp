@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "rs/common/config.hpp"
+#include "rs/common/text_file.hpp"
 
 namespace rs {
 namespace fs = std::filesystem;
@@ -107,6 +108,53 @@ TEST(Geofence, ValidationNamesTheProblem) {
   auto crossed = field();
   crossed.polygon.vertices = {{0, 0}, {0.01, 0.01}, {0, 0.01}, {0.01, 0}};
   EXPECT_NE(validate_geofence(crossed).error().message.find("cross"), std::string::npos);
+}
+
+TEST(FleetSysid, ReplaceKeepsEverythingElse) {
+  const std::string text = "# fleet\ngcs: {sysid: 255, compid: 190}  # us\nvehicles:\n"
+                           "  - {callsign: S1, sysid: 1,  role: scout, udp_port: 14551}  # sysid: 1\n"
+                           "  - callsign: D1\n    sysid: 11   # flashed\n    role: delivery\n";
+
+  const auto flow = replace_vehicle_sysid(text, "S1", 21);
+  ASSERT_TRUE(flow) << flow.error().describe();
+  EXPECT_NE(flow->find("{callsign: S1, sysid: 21,  role: scout, udp_port: 14551}  # sysid: 1\n"), std::string::npos);
+
+  const auto block = replace_vehicle_sysid(text, "D1", 3);
+  ASSERT_TRUE(block);
+  EXPECT_TRUE(block->ends_with("    sysid: 3   # flashed\n    role: delivery\n"));
+
+  const auto gcs = replace_gcs_sysid(text, 254);
+  ASSERT_TRUE(gcs);
+  EXPECT_TRUE(gcs->starts_with("# fleet\ngcs: {sysid: 254, compid: 190}  # us\n"));
+}
+
+TEST(FleetSysid, ReplaceRefusesUsedIdsAndUnknownDrones) {
+  const std::string text = "gcs: {sysid: 255}\nvehicles:\n  - {callsign: S1, sysid: 1}\n  - {callsign: S2, sysid: 2}\n";
+  EXPECT_EQ(replace_vehicle_sysid(text, "S1", 2).error().code, ErrorCode::kConfig);
+  EXPECT_EQ(replace_vehicle_sysid(text, "S1", 255).error().code, ErrorCode::kConfig);
+  EXPECT_EQ(replace_vehicle_sysid(text, "S9", 9).error().code, ErrorCode::kNotFound);
+  EXPECT_EQ(replace_gcs_sysid(text, 2).error().code, ErrorCode::kConfig);
+  EXPECT_EQ(replace_gcs_sysid("vehicles: []\n", 2).error().code, ErrorCode::kNotFound);
+  EXPECT_EQ(replace_gcs_sysid("{", 2).error().code, ErrorCode::kConfig);
+}
+
+TEST(FleetSysid, ReplaceHandlesTheRepositoryFile) {
+  std::ifstream in(fs::path(RS_CONFIG_DIR) / "fleet.yaml");
+  const std::string text{std::istreambuf_iterator<char>(in), {}};
+  EXPECT_TRUE(replace_vehicle_sysid(text, "D5", 99));
+  EXPECT_TRUE(replace_gcs_sysid(text, 254));
+}
+
+TEST(TextFile, WritesWholeAndReportsThePathOnFailure) {
+  const auto path = fs::temp_directory_path() / "rs_text_file_test.yaml";
+  ASSERT_TRUE(write_text_file(path, "a: 1\n"));
+  ASSERT_TRUE(write_text_file(path, "a: 2\n"));
+  EXPECT_EQ(*read_text_file(path), "a: 2\n");
+  fs::remove(path);
+
+  const auto missing = fs::temp_directory_path() / "rs_no_such_dir" / "x.yaml";
+  EXPECT_EQ(write_text_file(missing, "a").error().code, ErrorCode::kConfig);
+  EXPECT_EQ(read_text_file(missing).error().code, ErrorCode::kConfig);
 }
 
 }  // namespace rs

@@ -15,8 +15,11 @@
 
 #include "rs/app/commander.hpp"
 #include "rs/app/mission_desk.hpp"
+#include "rs/app/param_file.hpp"
 #include "rs/app/preflight.hpp"
 #include "rs/app/route_runner.hpp"
+#include "rs/app/signal_map.hpp"
+#include "rs/app/sysid_change.hpp"
 #include "rs/comms/adapters.hpp"
 #include "rs/comms/gateway.hpp"
 #include "rs/vehicle/gcs_heartbeat.hpp"
@@ -136,6 +139,25 @@ class GcsApp {
   /// @brief Use a new geofence from now on, and with `save` also write it to <config>/policy.yaml. Nothing changes
   /// if any step fails. See FleetCommander::set_geofence for the checks.
   Status set_geofence(GeofencePolicy next, bool save, const Actor& a);
+  /// @brief What a .param text or, with `preset`, a saved preset of that name would change on a vehicle.
+  /// @return the differences and how many parameters were compared; kConflict if the vehicle's list was not read
+  Result<std::pair<std::vector<ParamDiff>, size_t>> compare_params(std::string_view ref, const std::string& wanted, bool preset) const;
+  /// The vehicle's parameter list as a .param file. @return kConflict if it was not read completely
+  Result<std::string> export_params(std::string_view ref) const;
+  /// Save that file as <config>/params/<name>.param. @return kConflict if it exists and `overwrite` is false
+  Status save_param_preset(std::string_view ref, std::string_view name, bool overwrite, const Actor& a);
+  std::vector<std::string> param_presets() const { return list_presets(opts_.config.dir); }
+  /// @brief Give a disarmed drone another MAVLink ID: writes the parameter, restarts the autopilot if needed, moves the fleet
+  /// entry once the drone is heard with the new ID (see SysidChange). With `save` also edits <config>/fleet.yaml.
+  /// The outcome is an OperationResult event ("change_sysid"); SysidChanged reports the move.
+  /// @return kInvalidArgument (bad ID), kConflict (ID in use or heard from another drone, drone armed or on a task,
+  /// another change running) or the errors of ground_operation
+  Result<Accepted> change_sysid(std::string_view ref, uint32_t next, bool save, const Actor& a);
+  /// @brief Change this ground station's MAVLink ID in <config>/fleet.yaml and in every connected drone, which accepts
+  /// commands and heartbeats only from that ID. rs_core itself uses it after a restart. All drones must be disarmed.
+  /// The outcome is an OperationResult event ("change_gcs_sysid"); GcsSysidSaved lists the drones not reached.
+  Result<Accepted> change_gcs_sysid(uint32_t next, const Actor& a);
+  SignalMap& signal() { return *signal_; }
   /// Everything the connection-debug panel shows for one vehicle (link, adapter, rs_air module, hints).
   Result<nlohmann::json> diagnostics(std::string_view ref) const;
   /// @brief Run the pre-flight checklist for one vehicle. Reads parameters from the autopilot, so `done` is called
@@ -155,6 +177,8 @@ class GcsApp {
   Status bind_vehicle(const VehicleConfig& vc);
   void fleet_changed();
   Status save_geofence(const GeofencePolicy& fence) const;
+  Status adopt_sysid(VehicleId old, uint8_t next, bool save, const Actor& a);
+  Status save_fleet(const std::function<Result<std::string>(std::string_view)>& change) const;
   void start_discovery();
   void discovery_receive();
 
@@ -175,6 +199,11 @@ class GcsApp {
   std::unique_ptr<FleetCommander> commander_;
   std::unique_ptr<MissionDesk> desk_;
   std::unique_ptr<RouteRunner> routes_;
+  std::unique_ptr<SignalMap> signal_;
+  std::unique_ptr<SysidChange> sysid_change_;
+  Actor sysid_actor_;        // who runs the current change_sysid, and whether it is to be saved
+  bool sysid_save_{false};
+  bool gcs_sysid_busy_{false};
   std::list<VehicleConfig> runtime_configs_;  // stable addresses: vehicles hold references to their config
   struct Discovery;
   std::unique_ptr<Discovery> discovery_;

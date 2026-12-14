@@ -62,3 +62,47 @@ def test_preflight_exit_code_tells_scripts_not_to_fly(monkeypatch, capsys, resul
 
     assert main(["preflight", "D1"]) == code
     assert "why" in capsys.readouterr().out
+
+
+def test_param_sysid_and_signal_arguments():
+    p = build_parser()
+    a = p.parse_args(["param", "diff", "D1", "preset:scout-good"])
+    assert (a.pcmd, a.vehicle, a.source, a.all) == ("diff", "D1", "preset:scout-good", False)
+    a = p.parse_args(["-y", "sysid", "D1", "21", "--save"])
+    assert (a.vehicle, a.sysid, a.save, a.yes) == ("D1", 21, True, True)
+    assert p.parse_args(["gcs-sysid"]).sysid is None
+    a = p.parse_args(["signal", "--band", "50"])
+    assert (a.vehicle, a.band, a.csv) == ("", 50.0, False)
+
+
+@pytest.mark.parametrize(("extra", "written"), [([], {"RTL_ALT": 2000.0}), (["--all"], {"RTL_ALT": 2000.0, "COMPASS_OFS_X": 9.0})])
+def test_param_load_skips_what_belongs_to_one_airframe(monkeypatch, capsys, tmp_path, extra, written):
+    from rs.v1 import vehicle_pb2
+
+    ready = vehicle_pb2.ParamList(ok=True, state="READY", received=3, expected=3)
+    diffs = [vehicle_pb2.ParamDiff(name="COMPASS_OFS_X", current=4, wanted=9, unit_specific=True),
+             vehicle_pb2.ParamDiff(name="NOPE", wanted=1),
+             vehicle_pb2.ParamDiff(name="RTL_ALT", current=1500, wanted=2000)]
+    sent = {}
+    monkeypatch.setattr("rsctl.client.Gcs.param_list", lambda self, v, with_values=True: ready)
+    monkeypatch.setattr("rsctl.client.Gcs.fetch_params", lambda self, v: ready)
+    monkeypatch.setattr("rsctl.client.Gcs.compare_params",
+                        lambda self, v, text, preset: vehicle_pb2.ParamComparison(ok=True, diffs=diffs, compared=4))
+    monkeypatch.setattr("rsctl.client.Gcs.set_params", lambda self, v, values: sent.update(values) or {})
+    f = tmp_path / "x.param"
+    f.write_text("RTL_ALT,2000\n")
+
+    assert main(["-y", "param", "load", "D1", str(f), *extra]) == 0
+
+    assert sent == written
+    assert "NOPE" in capsys.readouterr().out
+
+
+def test_param_file_that_does_not_exist_is_a_plain_error(monkeypatch, capsys):
+    from rs.v1 import vehicle_pb2
+
+    ready = vehicle_pb2.ParamList(ok=True, state="READY", received=3, expected=3)
+    monkeypatch.setattr("rsctl.client.Gcs.param_list", lambda self, v, with_values=True: ready)
+
+    assert main(["param", "diff", "D1", "/no/such.param"]) == 2
+    assert "/no/such.param" in capsys.readouterr().err

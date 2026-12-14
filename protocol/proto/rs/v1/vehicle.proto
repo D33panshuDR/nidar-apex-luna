@@ -14,6 +14,42 @@ message ParamRequest { VehicleRef vehicle = 1; string name = 2; }
 message SetParamRequest { VehicleRef vehicle = 1; string name = 2; double value = 3; bool confirmed = 4; }
 message ParamValue { string name = 1; double value = 2; ErrorInfo error = 3; bool ok = 4; }
 
+// ---- parameter editor. The core keeps the last list it read from each vehicle, and every later value it hears.
+message ParamListRequest { VehicleRef vehicle = 1; bool with_values = 2; }
+message ParamEntry { string name = 1; float value = 2; }
+message ParamList {
+  bool ok = 1;
+  ErrorInfo error = 2;          // unknown vehicle
+  string state = 3;             // NONE (never read), LOADING, READY
+  uint32 received = 4;          // by the current or last read; READY with received < expected = incomplete
+  uint32 expected = 5;
+  double age_s = 6;             // since the last complete read; -1 = never
+  string last_error = 7;        // why the last read failed
+  repeated ParamEntry params = 8;  // by name; only with with_values
+}
+message CompareParamsRequest {
+  VehicleRef vehicle = 1;
+  oneof wanted {
+    string text = 2;            // NAME,VALUE lines (Mission Planner .param file)
+    string preset = 3;
+  }
+}
+message ParamDiff {
+  string name = 1;
+  optional float current = 2;   // absent: the vehicle has no such parameter
+  float wanted = 3;
+  bool unit_specific = 4;       // calibration, sensor or MAVLink ID of one airframe: do not copy between drones
+}
+message ParamComparison { bool ok = 1; ErrorInfo error = 2; repeated ParamDiff diffs = 3; uint32 compared = 4; }
+message SetParamsRequest { VehicleRef vehicle = 1; repeated ParamEntry params = 2; bool confirmed = 3; }
+message ParamText { bool ok = 1; ErrorInfo error = 2; string text = 3; }
+message ParamPresetList { repeated string names = 1; }
+message SaveParamPresetRequest {
+  VehicleRef vehicle = 1;
+  string name = 2;              // 1-40 letters, digits, _ or -
+  bool overwrite = 3;
+}
+
 service VehicleService {
   rpc Arm(ArmRequest) returns (CommandAck);
   rpc Disarm(ArmRequest) returns (CommandAck);
@@ -26,4 +62,16 @@ service VehicleService {
   rpc SetServo(ServoRequest) returns (CommandAck);
   rpc GetParam(ParamRequest) returns (ParamValue);        // waits for the vehicle (deadline ~5 s)
   rpc SetParam(SetParamRequest) returns (CommandAck);     // verified by read-back; result as event
+  // Read every parameter of one disarmed vehicle (OperationResult "fetch_params"); poll ListParams for progress.
+  rpc FetchParams(SimpleVehicleRequest) returns (CommandAck);
+  rpc ListParams(ParamListRequest) returns (ParamList);
+  // What a file or preset would change. Needs the vehicle's list (FetchParams).
+  rpc CompareParams(CompareParamsRequest) returns (ParamComparison);
+  // Write several parameters to one disarmed vehicle, each verified. The outcome is a ParamsApplied event with
+  // details {applied, failed: [{name, error}]}; every written one is also a ParamSet event with its old value.
+  rpc SetParams(SetParamsRequest) returns (CommandAck);
+  rpc ExportParams(VehicleRef) returns (ParamText);       // the vehicle's list as a .param file
+  rpc ListParamPresets(Empty) returns (ParamPresetList);  // <config>/params/*.param
+  rpc SaveParamPreset(SaveParamPresetRequest) returns (CommandAck);
+  rpc Reboot(SimpleVehicleRequest) returns (CommandAck);  // restart one disarmed vehicle's autopilot
 }

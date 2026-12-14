@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 import grpc
@@ -53,6 +53,7 @@ class Outcome:
     ok: bool
     error: str = ""
     error_code: str = ""
+    details: dict = field(default_factory=dict)
 
 
 class Gcs:
@@ -157,6 +158,70 @@ class Gcs:
                              vehicle.SetParamRequest(vehicle=self._ref(v), name=name, value=value, confirmed=self.confirmed),
                              wait, wait_s)
 
+    # ------------------------------------------------------------------ parameter editor
+    def param_list(self, v: str, with_values: bool = True) -> vehicle.ParamList:
+        """What the core knows of a vehicle's parameters; see :meth:`fetch_params`."""
+        r = self.vehicle.ListParams(vehicle.ParamListRequest(vehicle=self._ref(v), with_values=with_values), timeout=self.timeout_s)
+        if not r.ok:
+            raise CommandRejected(f"param list {v}", r.error)
+        return r
+
+    def fetch_params(self, v: str, wait_s: float = 120) -> vehicle.ParamList:
+        """Read every parameter of one disarmed vehicle and return the list."""
+        req = vehicle.SimpleVehicleRequest(vehicle=self._ref(v))
+        self._command(f"param fetch {v}", self.vehicle.FetchParams, req, True, wait_s)
+        return self.param_list(v)
+
+    def compare_params(self, v: str, text: str = "", preset: str = "") -> vehicle.ParamComparison:
+        """What ``text`` (NAME,VALUE lines) or a saved preset would change on a vehicle whose list was read."""
+        req = vehicle.CompareParamsRequest(vehicle=self._ref(v))
+        if preset:
+            req.preset = preset
+        else:
+            req.text = text
+        r = self.vehicle.CompareParams(req, timeout=self.timeout_s)
+        if not r.ok:
+            raise CommandRejected(f"param diff {v}", r.error)
+        return r
+
+    def set_params(self, v: str, values: dict[str, float], wait_s: float = 300) -> dict[str, str]:
+        """Write several parameters to one disarmed vehicle, each verified.
+
+        Returns:
+            The ones that were not written, as name -> reason.
+        """
+        req = vehicle.SetParamsRequest(vehicle=self._ref(v), confirmed=self.confirmed,
+                                       params=[vehicle.ParamEntry(name=n, value=x) for n, x in values.items()])
+        corr = f"cli-{uuid.uuid4().hex[:12]}"
+        watcher = _OutcomeWatcher(self, corr, "ParamsApplied")
+        try:
+            ack = self.vehicle.SetParams(req, metadata=self._md(corr), timeout=self.timeout_s)
+            if not ack.accepted:
+                raise CommandRejected(f"param load {v}", ack.error)
+            return {f["name"]: f["error"] for f in watcher.wait_details(wait_s)["failed"]}
+        finally:
+            watcher.close()
+
+    def export_params(self, v: str) -> str:
+        """A vehicle's parameter list as the text of a .param file."""
+        r = self.vehicle.ExportParams(self._ref(v), timeout=self.timeout_s)
+        if not r.ok:
+            raise CommandRejected(f"param save {v}", r.error)
+        return r.text
+
+    def param_presets(self) -> list[str]:
+        return list(self.vehicle.ListParamPresets(common.Empty(), timeout=self.timeout_s).names)
+
+    def save_param_preset(self, v: str, name: str, overwrite: bool = False) -> common.CommandAck:
+        """Save a vehicle's parameter list as ``<config>/params/<name>.param`` on the core's computer."""
+        req = vehicle.SaveParamPresetRequest(vehicle=self._ref(v), name=name, overwrite=overwrite)
+        return self._command(f"param preset {name}", self.vehicle.SaveParamPreset, req, False, 0)
+
+    def reboot(self, v: str, wait: bool = True, wait_s: float = 15) -> common.CommandAck:
+        """Restart one disarmed vehicle's autopilot."""
+        req = vehicle.SimpleVehicleRequest(vehicle=self._ref(v), confirmed=self.confirmed)
+        return self._command(f"reboot {v}", self.vehicle.Reboot, req, wait, wait_s)
+
     # ------------------------------------------------------------------ mission
     def abort(self, land: bool = False):
         kind = mission.LAND_ALL if land else mission.HOLD_ALL
@@ -195,6 +260,28 @@ class Gcs:
     def remove_vehicle(self, v: str, force: bool = False) -> common.CommandAck:
         return self._command(f"remove {v}", self.fleet.RemoveVehicle,
                              fleet.RemoveVehicleRequest(vehicle=self._ref(v), force=force), False, 0)
+
+    def gcs_sysid(self) -> int:
+        """The core's own MAVLink ID."""
+        return self.fleet.ListVehicles(common.Empty(), timeout=self.timeout_s).gcs_sysid
+
+    def change_sysid(self, v: str, sysid: int, save: bool = False, wait: bool = True, wait_s: float = 130) -> common.CommandAck:
+        """Give one disarmed drone another MAVLink ID; its autopilot may restart. ``save`` also edits fleet.yaml."""
+        req = fleet.ChangeSysidRequest(vehicle=self._ref(v), sysid=sysid, save=save, confirmed=self.confirmed)
+        return self._command(f"sysid {v}", self.fleet.ChangeSysid, req, wait, wait_s)
+
+    def change_gcs_sysid(self, sysid: int, wait: bool = True, wait_s: float = 130) -> common.CommandAck:
+        """Change the core's own MAVLink ID in every connected drone and in fleet.yaml. Restart rs_core afterwards."""
+        req = fleet.ChangeGcsSysidRequest(sysid=sysid, confirmed=self.confirmed)
+        return self._command("gcs-sysid", self.fleet.ChangeGcsSysid, req, wait, wait_s)
+
+    def signal(self, v: str = "", band_width_m: float = 25, after_seq: int = 0) -> fleet.SignalData:
+        """Link samples along the flown path and their summary by distance (of one vehicle, or all)."""
+        req = fleet.SignalRequest(vehicle=v, band_width_m=band_width_m, after_seq=after_seq)
+        return self.fleet.GetSignal(req, timeout=self.timeout_s)
+
+    def clear_signal(self) -> common.CommandAck:
+        return self._command("signal clear", self.fleet.ClearSignal, common.Empty(), False, 0)
 
     def diagnostics(self, v: str) -> dict:
         r = self.fleet.GetDiagnostics(fleet.DiagnosticsRequest(vehicle=self._ref(v)), timeout=self.timeout_s)
@@ -377,10 +464,10 @@ class Gcs:
 class _OutcomeWatcher:
     """Subscribes before the command is sent so no outcome event can be missed."""
 
-    def __init__(self, gcs: Gcs, corr: str):
+    def __init__(self, gcs: Gcs, corr: str, event_type: str = "OperationResult"):
         self.corr = corr
         self.q: queue.Queue[Outcome] = queue.Queue()
-        self.stream = gcs.subscribe(types=["OperationResult"])
+        self.stream = gcs.subscribe(types=[event_type])
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -391,7 +478,7 @@ class _OutcomeWatcher:
                     continue
                 d = json.loads(e.details_json or "{}")
                 self.q.put(Outcome(e.vehicle, d.get("op", ""), bool(d.get("ok")), d.get("error", ""),
-                                   d.get("error_code", "")))
+                                   d.get("error_code", ""), d))
         except grpc.RpcError:
             pass
 
@@ -407,6 +494,10 @@ class _OutcomeWatcher:
             except queue.Empty:
                 continue
         return out
+
+    def wait_details(self, timeout_s: float) -> dict:
+        """The details of the one event this command ends with."""
+        return self.wait(1, timeout_s)[0].details
 
     def close(self) -> None:
         self.stream.cancel()  # type: ignore[attr-defined]  # a grpc streaming call, typed as its iterator

@@ -24,13 +24,13 @@ from functools import partial
 from pymavlink import mavutil
 from rs_common.dialect import rescueswarm as mav
 from rs_common.geo import EN, LatLon, LocalFrame
+from rs_common.protocol import GCS_SYSID
 
 from .base import COPTER_MODE_NUM, COPTER_NUM_MODE, FcMode, FcState, GpsFix, IntentResult, MissionItem
 
 log = logging.getLogger(__name__)
 
 COMPANION_COMP = mav.MAV_COMP_ID_ONBOARD_COMPUTER  # 191, watched by companion_watchdog.lua
-GCS_SYSID = 255
 GCS_COMP = mav.MAV_COMP_ID_MISSIONPLANNER
 POSITION_ONLY_MASK = 0b0000_1111_1111_1000
 EKF_REQUIRED = (mav.EKF_ATTITUDE | mav.EKF_VELOCITY_HORIZ | mav.EKF_POS_HORIZ_ABS)
@@ -63,8 +63,10 @@ PARAM_RENAMES: dict[str, tuple[str, float]] = {
 
 class MavlinkFci:
     def __init__(self, url: str, target_sysid: int, origin: LatLon, companion_sysid: int | None = None,
-                 clock: Callable[[], float] = time.monotonic, ack_timeout_s: float = 1.5) -> None:
+                 clock: Callable[[], float] = time.monotonic, ack_timeout_s: float = 1.5,
+                 gcs_sysid: int = GCS_SYSID) -> None:
         self.target = target_sysid
+        self.gcs_sysid = gcs_sysid
         self.frame = LocalFrame(origin)
         self.clock = clock
         self.ack_timeout = ack_timeout_s
@@ -346,7 +348,7 @@ class MavlinkFci:
         m = self.conn.mav
         sys0, comp0 = m.srcSystem, m.srcComponent
         try:
-            m.srcSystem, m.srcComponent = GCS_SYSID, GCS_COMP
+            m.srcSystem, m.srcComponent = self.gcs_sysid, GCS_COMP
             m.heartbeat_send(mav.MAV_TYPE_GCS, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE)
         finally:
             m.srcSystem, m.srcComponent = sys0, comp0

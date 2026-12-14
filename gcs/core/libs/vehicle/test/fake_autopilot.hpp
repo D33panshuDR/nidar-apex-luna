@@ -136,6 +136,11 @@ class FakeArduCopter {
     } else {
       mavlink_param_request_read_t pr;
       mavlink_msg_param_request_read_decode(&msg, &pr);
+      if (pr.param_index >= 0) {
+        if (drop_params > 0) --drop_params;
+        else send_indexed(static_cast<size_t>(pr.param_index));
+        return;
+      }
       name.assign(pr.param_id, strnlen(pr.param_id, 16));
     }
     if (!params.contains(name) || drop_params > 0) {
@@ -146,8 +151,27 @@ class FakeArduCopter {
     mavlink_message_t m;
     char id[16] = {};
     std::memcpy(id, name.data(), std::min<size_t>(16, name.size()));
-    mavlink_msg_param_value_pack(sysid, 1, &m, id, value, MAV_PARAM_TYPE_REAL32, 1, 0);
+    mavlink_msg_param_value_pack(sysid, 1, &m, id, value, MAV_PARAM_TYPE_REAL32, static_cast<uint16_t>(params.size()), 0xffff);
     pipe.sched.schedule_after(ack_latency, [this, m] { pipe.deliver(m); });
+  }
+  void send_indexed(size_t index) {
+    if (index >= params.size()) return;
+    const auto& [name, value] = *std::next(params.begin(), static_cast<std::ptrdiff_t>(index));
+    mavlink_message_t m;
+    char id[16] = {};
+    std::memcpy(id, name.data(), std::min<size_t>(16, name.size()));
+    mavlink_msg_param_value_pack(sysid, 1, &m, id, value, MAV_PARAM_TYPE_REAL32, static_cast<uint16_t>(params.size()),
+                                 static_cast<uint16_t>(index));
+    pipe.sched.schedule_after(ack_latency, [this, m] { pipe.deliver(m); });
+  }
+  void on_param_list() {
+    if (drop_lists > 0) {
+      --drop_lists;
+      return;
+    }
+    for (size_t i = 0; i < params.size(); ++i) {
+      if (!lose_from_list.contains(i)) send_indexed(i);
+    }
   }
 
   FakePipeline& pipe;
@@ -159,6 +183,8 @@ class FakeArduCopter {
   bool heartbeat_after_ack{false};
   int drop_acks{0};
   int drop_params{0};
+  int drop_lists{0};                  // ignore this many PARAM_REQUEST_LIST
+  std::set<size_t> lose_from_list;    // indices lost on the way when the list is streamed
   float target_alt{0};
   Duration ack_latency{30ms};
   std::map<uint16_t, std::vector<uint8_t>> scripted;  // command -> results to return (in order)
@@ -175,6 +201,7 @@ inline Result<comms::MsgHandle> FakePipeline::send(comms::PeerId, const mavlink_
   if (autopilot && state != comms::CompositeLinkState::kNoLink) {
     if (msg.msgid == MAVLINK_MSG_ID_COMMAND_LONG) autopilot->on_command(msg);
     if (msg.msgid == MAVLINK_MSG_ID_PARAM_SET || msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_READ) autopilot->on_param(msg);
+    if (msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_LIST) autopilot->on_param_list();
   }
   return sent.size();
 }

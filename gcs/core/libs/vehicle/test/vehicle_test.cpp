@@ -225,6 +225,105 @@ TEST_F(VehicleTest, ParamGetSetVerifiedAndReadOnlyDetected) {
   EXPECT_TRUE(has_event("ParamSet"));
 }
 
+TEST_F(VehicleTest, RefusedSetOfASmallValueIsNotReportedAsDone) {
+  connect();
+  ap.params["COMPASS_SMALL"] = 0.f;
+  ap.read_only.insert("COMPASS_SMALL");
+  std::vector<Result<float>> pr;
+
+  v->set_param("COMPASS_SMALL", 0.00005f, "op", [&](Result<float> r) { pr.push_back(r); });
+  sched.advance(1s);
+
+  ASSERT_EQ(pr.size(), 1u);
+  EXPECT_EQ(pr[0].error().code, ErrorCode::kDenied);
+}
+
+TEST_F(VehicleTest, FetchParamsReadsTheWholeList) {
+  connect();
+
+  v->fetch_params(rec());
+  EXPECT_EQ(v->params().state, ParamTable::State::kLoading);
+  sched.advance(1s);
+
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_TRUE(results[0]);
+  EXPECT_EQ(v->params().state, ParamTable::State::kReady);
+  EXPECT_EQ(v->params().values, ap.params);
+  EXPECT_EQ(v->params().received, v->params().expected);
+}
+
+TEST_F(VehicleTest, FetchParamsAsksAgainForTheOnesThatWereLost) {
+  connect();
+  ap.drop_lists = 1;
+  ap.lose_from_list = {0, 2};
+  ap.drop_params = 1;  // and the first re-request is lost too
+
+  v->fetch_params(rec());
+  sched.advance(20s);
+
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_TRUE(results[0]);
+  EXPECT_EQ(v->params().values, ap.params);
+  EXPECT_EQ(v->params().received, 3u);
+}
+
+TEST_F(VehicleTest, FetchParamsFromASilentVehicleFailsAndCanBeRepeated) {
+  connect();
+  ap.drop_lists = 100;
+  v->fetch_params(rec());
+  sched.advance(60s);
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_EQ(results[0].error().code, ErrorCode::kTimeout);
+  EXPECT_EQ(v->params().state, ParamTable::State::kNone);
+  EXPECT_FALSE(v->params().error.empty());
+
+  ap.drop_lists = 0;
+  connect();  // the minute of silence also ended the connection
+  v->fetch_params(rec());
+  sched.advance(1s);
+
+  ASSERT_EQ(results.size(), 2u);
+  EXPECT_TRUE(results[1]);
+  EXPECT_TRUE(v->params().error.empty());
+}
+
+TEST_F(VehicleTest, FetchParamsThatStaysIncompleteReportsHowManyArrived) {
+  connect();
+  ap.lose_from_list = {1};
+  ap.drop_params = 100;
+
+  v->fetch_params(rec());
+  sched.advance(60s);
+
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_TRUE(results[0]);
+  EXPECT_EQ(v->params().received, 2u);
+  EXPECT_EQ(v->params().expected, 3u);
+}
+
+TEST_F(VehicleTest, SecondFetchWhileLoadingIsAConflict) {
+  connect();
+  v->fetch_params(rec());
+  v->fetch_params(rec());
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_EQ(results[0].error().code, ErrorCode::kConflict);
+}
+
+TEST_F(VehicleTest, SetParamUpdatesTheTableAndTheEventNamesTheOldValue) {
+  connect();
+  v->fetch_params(rec());
+  sched.advance(1s);
+
+  v->set_param("RTL_ALT", 2000, "op", [](const Result<float>&) {});
+  sched.advance(1s);
+
+  EXPECT_FLOAT_EQ(v->params().values.at("RTL_ALT"), 2000.f);
+  const auto evs = bus.last(1);
+  ASSERT_EQ(evs.size(), 1u);
+  EXPECT_EQ(evs[0].type, "ParamSet");
+  EXPECT_FLOAT_EQ(evs[0].details["old_value"].get<float>(), 1500.f);
+}
+
 TEST_F(VehicleTest, ParamRefusedWithoutIpRoute) {
   connect();
   pipe.state = comms::CompositeLinkState::kNoLink;

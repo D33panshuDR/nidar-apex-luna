@@ -56,7 +56,7 @@ This guide covers flying NIDAR swarm with real drones on a real field: setting u
 
 ### Flight controller (ArduCopter) parameters
 
-These are the values the SITL launcher uses (`sim/sitl_fleet.py`, `boot_params`). Set them with Mission Planner or QGroundControl and write them down per airframe.
+These are the values the SITL launcher uses (`sim/sitl_fleet.py`, `boot_params`). Set them with Mission Planner, QGroundControl or the GCS (below), and save them per airframe.
 
 | Parameter | Value | Why |
 |---|---|---|
@@ -68,6 +68,44 @@ These are the values the SITL launcher uses (`sim/sitl_fleet.py`, `boot_params`)
 | `SERVOn_FUNCTION` | `0` for each kit servo channel | `rs_air` drives it with `DO_SET_SERVO` |
 | `SERVOn_TRIM` | The kit's `locked_pwm` | The servo stays locked at boot |
 | Battery, fence and EKF failsafes | Your normal settings | The FC failsafes stay in charge. `rs_air` aborts a task and never fights the FC. |
+
+#### Edit parameters from the GCS
+
+Open the *Parameters* tab, choose the drone and press *Read from drone*. The drone must be disarmed, for reading the whole list as well as for writing.
+
+1. Search (several words are allowed, such as `fence alt`) and type new values. Nothing is sent yet.
+2. Press *Write changes*. Each value is written, read back and reported. A value the drone did not keep is named in the result.
+3. If a parameter needs it, press *Restart autopilot…*.
+
+- **Presets.** *Save as preset…* stores the drone's whole list as `params/<name>.param` in the folder `rs_core` was started with. The format is Mission Planner's, so either program can read the other's files.
+- **Compare.** *Compare* (preset) and *Compare with file…* stage the differences for you to review and write. Calibration, sensor and MAVLink ID parameters belong to one airframe: they are listed but not staged.
+- **Log.** Every written value is recorded with its old value, in the list on the right and in `events.db`.
+
+The same from a terminal:
+
+```bash
+pixi run rsctl param save D1 d1-good.param
+```
+
+```bash
+pixi run rsctl param diff D1 d1-good.param
+```
+
+```bash
+pixi run rsctl -y param load D1 d1-good.param
+```
+
+#### Change a MAVLink ID
+
+With the drone disarmed, press *Change sysid…* in its vehicle panel, or run `pixi run rsctl -y sysid D1 21 --save`. The GCS writes the ID, restarts the autopilot if it needs that, and changes its own fleet entry once it hears the drone with the new ID. An ID that another drone uses is refused. If the change times out, power-cycle the drone and enter the same new ID again: a drone that already uses it is taken over.
+
+**Then set the same `sysid` in `fleet.yaml` on the drone's companion and restart `rs_air`.** Until then `rs_air` ignores its own autopilot.
+
+To change the GCS's own ID, for example to keep it apart from Mission Planner, press *GCS ID…* above the fleet table, or run `pixi run rsctl -y gcs-sysid 254`. This writes `MAV_GCS_SYSID` (`SYSID_MYGCS` before 4.7) to every connected drone and `gcs.sysid` to `fleet.yaml`. Afterwards:
+
+1. Restart `rs_core` **at once**: the drones no longer count its old ID as their GCS.
+2. Set `gcs.sysid` in `fleet.yaml` on every companion and restart `rs_air`.
+3. Repeat the change for drones that were not connected; the event log names them.
 
 ### Companion computer
 
@@ -105,7 +143,7 @@ Port = 14600
 
 > **A second ground station (Mission Planner on a telemetry radio) can cut off your commands.** Mission Planner and `rs_core` both use MAVLink sysid 255 by default. ArduPilot forwards Mission Planner's packets from the radio to the companion, so mavlink-router learns that "255 lives on the serial port". It then refuses to send `rs_core`'s packets, which also come from 255, to that port. Telemetry still works, but arming, takeoff and parameters get no answer, and the GCS heartbeat does not reach the autopilot.
 >
-> `BlockSrcSysIn = 255` on the serial endpoint stops the router from learning this. Restart mavlink-router after changing it. Giving Mission Planner another sysid also works.
+> `BlockSrcSysIn = 255` on the serial endpoint stops the router from learning this. Restart mavlink-router after changing it. Giving Mission Planner or the GCS ([Change a MAVLink ID](#change-a-mavlink-id)) another sysid also works.
 
 Start `rs_air` in **router mode**, which means without `--gcs`:
 
@@ -134,7 +172,7 @@ pixi run ui
 ```
 
 - **Profile:** `competition` asks for confirmation before interventions (arm, takeoff, goto…) and turns off the developer tools. Use `dev` only on the bench.
-- **Logs:** `rs_core` writes everything for the session to `runs/<time>-competition/`: `core.jsonl`, `events.db`, one tlog per drone, and the fleet as changed at runtime (`fleet.yaml`).
+- **Logs:** `rs_core` writes everything for the session to `runs/<time>-competition/`: `core.jsonl`, `events.db`, `signal.csv` (link quality by position), one tlog per drone, and the fleet as changed at runtime (`fleet.yaml`).
 
 ## 4. Pre-flight checks (every sortie)
 
@@ -206,13 +244,27 @@ Do not skip a stage. Move on only when the stage passes, and write down the run 
 | Stage | What to do | Passes when |
 |---|---|---|
 | **0. Bench** (props off, `dev` profile) | Add or remove a drone from the UI. Run *Diagnose link*. Move the kit servos. Dispatch a delivery to a drone on the bench with **arming disabled on the FC** (`ARMING_CHECK` failing on purpose, or no props and safety switch on); check it is rejected or aborted with `ARM_FAILED`, not stuck. | Every action shows in the event log. The task ends `DONE` with a reason. |
-| **1. Link walk** | Carry one powered drone (props off) to the edges of the flight area and past each access point. | In *Diagnose link*, loss stays under 10 % and the RTT (round-trip time) under 500 ms. No `NO_LINK` periods longer than `FS_GCS_TIMEOUT`. |
+| **1. Link walk** | Carry one powered drone (props off) to the edges of the flight area and past each access point. Tick *signal* above the map to see where the link is weak; *By distance…* sums it up. | In *Diagnose link*, loss stays under 10 % and the RTT (round-trip time) under 500 ms. No `NO_LINK` periods longer than `FS_GCS_TIMEOUT`. |
 | **2. Single drone, GCS control** | Take off to its band, goto two points, Hold, then RTL from the UI. | Each command's outcome toast is green. The track on the map matches the field. |
 | **3. GCS-loss failsafe** | With the drone hovering, unplug the GCS access point or stop `rs_core`. | The drone RTLs after `FS_GCS_TIMEOUT`, and the safety pilot never had to act. |
 | **4. Two drones, group commands** | Tick both drones → *Goto group…* → click a point → spacing 8 m. Then *RTL group*. | The drones go to separate slots in their own bands and come home. |
 | **5. Delivery to a point** | A delivery drone with a dummy kit, dispatched to a marked spot with `pixi run rsctl dispatch D1 <lat> <lon>`. | Phases go ACCEPTED → TAKEOFF → TRANSIT → DESCEND → RELEASING → RELEASED → CLIMBING → RETURNING → DONE. The kit lands within about 2 m of the mark. |
 | **6. Virtual casualty, manual dispatch** | Put a marker on the ground and set its coordinates as `survey.sim_targets` in `config-mysite/air.yaml` on the scout. Fly the scout over it at its band. When the target turns `CONFIRMED`, press *Dispatch*. | The target is reported, confirmed, tasked and delivered. The kit lands 2.5 m or more from the marker. |
 | **7. Virtual casualty, automatic dispatch** | Same as stage 6, with *auto dispatch* ticked **before** the scout launches. | Same result, with no operator action between the report and the release. |
+
+### Read the signal map
+
+The map colours every place a drone has been by Wi-Fi level, packet loss or round trip. A white outline marks where the link went down, at the last position received.
+
+| Colour | Wi-Fi level | Loss | Round trip |
+|---|---|---|---|
+| Green | −65 dBm or better | up to 2 % | up to 150 ms |
+| Amber | down to −75 dBm | up to 10 % | up to 500 ms |
+| Red | below −75 dBm | over 10 % | over 500 ms |
+
+- The Wi-Fi level is what the drone's companion receives, and needs the current `rs_air` there. Loss and round trip need nothing on the drone.
+- Samples are taken once per second and drone, only with a GPS position. *Clear* starts a new map; `signal.csv` in the run directory keeps every sample.
+- From a terminal: `pixi run rsctl signal D1 --band 50`, or `pixi run rsctl signal --csv > walk.csv`.
 
 ## 6. Abort procedures
 

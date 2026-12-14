@@ -54,6 +54,10 @@ class KitSlot(_Lenient):
     locked_pwm: int = Field(1100, ge=800, le=2200)
 
 
+class GcsIds(_Lenient):
+    sysid: int = Field(255, ge=1, le=255)
+
+
 Role = Literal["scout", "delivery"]
 
 
@@ -69,6 +73,7 @@ class FleetVehicle(_Lenient):
 
 class Fleet(_Lenient):
     mission_origin: Origin
+    gcs: GcsIds = GcsIds()
     vehicles: tuple[FleetVehicle, ...]
 
     def by_callsign(self, callsign: str) -> FleetVehicle:

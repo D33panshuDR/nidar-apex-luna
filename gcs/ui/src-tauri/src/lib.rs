@@ -293,6 +293,125 @@ async fn get_param(core: CoreState<'_>, vehicle: String, name: String) -> Result
     Ok(json!({ "ok": p.ok, "name": p.name, "value": p.value, "error": p.error.as_ref().map(error_json) }))
 }
 
+// ---- parameter editor
+/// Reads every parameter of one drone into the core; the outcome arrives as an event.
+#[tauri::command]
+async fn fetch_params(core: CoreState<'_>, vehicle: String) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let msg = pb::SimpleVehicleRequest { vehicle: vref(&vehicle), confirmed: false };
+    let ack = c.fetch_params(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn list_params(core: CoreState<'_>, vehicle: String, with_values: bool) -> Result<Value, String> {
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let msg = pb::ParamListRequest { vehicle: vref(&vehicle), with_values };
+    let l = c.list_params(core.request(msg, "")).await.map_err(status_err)?.into_inner();
+    if !l.ok {
+        return Ok(json!({ "ok": false, "error": l.error.as_ref().map(error_json) }));
+    }
+    serde_json::to_value(l).map_err(|e| e.to_string())
+}
+
+/// What a saved preset or, if `preset` is empty, the text of a .param file would change on a drone.
+#[tauri::command]
+async fn compare_params(core: CoreState<'_>, vehicle: String, text: String, preset: String) -> Result<Value, String> {
+    use pb::compare_params_request::Wanted;
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let wanted = if preset.is_empty() { Wanted::Text(text) } else { Wanted::Preset(preset) };
+    let msg = pb::CompareParamsRequest { vehicle: vref(&vehicle), wanted: Some(wanted) };
+    let r = c.compare_params(core.request(msg, "")).await.map_err(status_err)?.into_inner();
+    if !r.ok {
+        return Ok(json!({ "ok": false, "error": r.error.as_ref().map(error_json) }));
+    }
+    serde_json::to_value(r).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+struct ParamIn {
+    name: String,
+    value: f32,
+}
+
+/// Writes several parameters to one disarmed drone; the outcome is a ParamsApplied event.
+#[tauri::command]
+async fn set_params(core: CoreState<'_>, vehicle: String, params: Vec<ParamIn>, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let params = params.into_iter().map(|p| pb::ParamEntry { name: p.name, value: p.value }).collect();
+    let msg = pb::SetParamsRequest { vehicle: vref(&vehicle), params, confirmed };
+    let ack = c.set_params(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn param_presets(core: CoreState<'_>) -> Result<Vec<String>, String> {
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    Ok(c.list_param_presets(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner().names)
+}
+
+#[tauri::command]
+async fn save_param_preset(core: CoreState<'_>, vehicle: String, name: String, overwrite: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let msg = pb::SaveParamPresetRequest { vehicle: vref(&vehicle), name, overwrite };
+    let ack = c.save_param_preset(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+/// Restarts one disarmed drone's autopilot.
+#[tauri::command]
+async fn reboot(core: CoreState<'_>, vehicle: String, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let msg = pb::SimpleVehicleRequest { vehicle: vref(&vehicle), confirmed };
+    let ack = c.reboot(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+// ---- MAVLink IDs and the signal map
+#[tauri::command]
+async fn change_sysid(core: CoreState<'_>, vehicle: String, sysid: u32, save: bool, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::ChangeSysidRequest { vehicle: vref(&vehicle), sysid, save, confirmed };
+    let ack = c.change_sysid(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn gcs_sysid(core: CoreState<'_>) -> Result<u32, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    Ok(c.list_vehicles(core.request(pb::Empty {}, "")).await.map_err(status_err)?.into_inner().gcs_sysid)
+}
+
+#[tauri::command]
+async fn change_gcs_sysid(core: CoreState<'_>, sysid: u32, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::ChangeGcsSysidRequest { sysid, confirmed };
+    let ack = c.change_gcs_sysid(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
+#[tauri::command]
+async fn get_signal(core: CoreState<'_>, after_seq: u64, vehicle: String, band_width_m: f32) -> Result<Value, String> {
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let msg = pb::SignalRequest { after_seq, vehicle, band_width_m };
+    let d = c.get_signal(core.request(msg, "")).await.map_err(status_err)?.into_inner();
+    serde_json::to_value(d).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_signal(core: CoreState<'_>) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = FleetServiceClient::new(core.channel().await?);
+    let ack = c.clear_signal(core.request(pb::Empty {}, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
 /// Runs one MAVLink console line on `vehicle`; output lines (then one END) arrive on `on_output`.
 /// Returns a run id for `console_stop`.
 #[tauri::command]
@@ -732,6 +851,18 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vehicle_command,
             get_param,
+            fetch_params,
+            list_params,
+            compare_params,
+            set_params,
+            param_presets,
+            save_param_preset,
+            reboot,
+            change_sysid,
+            gcs_sysid,
+            change_gcs_sysid,
+            get_signal,
+            clear_signal,
             mission_command,
             dev_command,
             dump_state,

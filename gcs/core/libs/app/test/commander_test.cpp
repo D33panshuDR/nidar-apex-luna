@@ -180,4 +180,50 @@ TEST_F(CommanderTest, GeofenceUploadIsForDisarmedVehicles) {
   EXPECT_EQ(d2->fences[0].vertices.size(), 4u);
 }
 
+TEST_F(CommanderTest, ParameterBatchReportsWhatWasWrittenAndWhatWasNot) {
+  d1->refuse["B"] = ErrorCode::kDenied;
+
+  ASSERT_TRUE(cmd->set_params("D1", {{"A", 1.f}, {"B", 2.f}, {"C", 3.f}}, {"op", "c1", true}));
+
+  EXPECT_EQ(d1->table.values, (std::map<std::string, float>{{"A", 1}, {"C", 3}}));
+  const auto e = bus.last(1).at(0);
+  EXPECT_EQ(e.type, "ParamsApplied");
+  EXPECT_EQ(e.correlation_id, "c1");
+  EXPECT_EQ(e.details["applied"], 2);
+  ASSERT_EQ(e.details["failed"].size(), 1u);
+  EXPECT_EQ(e.details["failed"][0]["name"], "B");
+}
+
+TEST_F(CommanderTest, ParameterBatchStopsWhenTheDroneDoesNotAnswer) {
+  for (const auto* n : {"A", "B", "C", "D", "E"}) d1->refuse[n] = ErrorCode::kTimeout;
+
+  ASSERT_TRUE(cmd->set_params("D1", {{"A", 1.f}, {"B", 2.f}, {"C", 3.f}, {"D", 4.f}, {"E", 5.f}}, {"op", "", true}));
+
+  EXPECT_EQ(d1->calls.size(), 3u);
+  EXPECT_EQ(bus.last(1).at(0).details["failed"].size(), 5u);
+}
+
+TEST_F(CommanderTest, ParameterBatchIsCheckedBeforeAnythingIsWritten) {
+  const Actor yes{"op", "", true};
+  EXPECT_EQ(cmd->set_params("D1", {{"A", 1.f}}, {"op", "", false}).error().code, ErrorCode::kRejectedByPolicy);
+  EXPECT_EQ(cmd->set_params("D1", {}, yes).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(cmd->set_params("D1", {{"A", 1.f}, {"MAV_SYSID", 3.f}}, yes).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(cmd->set_params("D1", {{"A", std::nanf("")}}, yes).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(cmd->set_params("", {{"A", 1.f}}, yes).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(cmd->set_params("D9", {{"A", 1.f}}, yes).error().code, ErrorCode::kNotFound);
+  d1->fly(5);
+  EXPECT_EQ(cmd->set_params("D1", {{"A", 1.f}}, yes).error().code, ErrorCode::kConflict);
+  EXPECT_EQ(cmd->fetch_params("D1", yes).error().code, ErrorCode::kConflict);
+  EXPECT_EQ(cmd->reboot("D1", yes).error().code, ErrorCode::kConflict);
+  EXPECT_TRUE(d1->calls.empty());
+}
+
+TEST_F(CommanderTest, RebootAndFetchReportTheirOutcome) {
+  ASSERT_TRUE(cmd->reboot("D1", {"op", "", true}));
+  EXPECT_EQ(bus.last(1).at(0).details["op"], "reboot");
+  ASSERT_TRUE(cmd->fetch_params("D1", {"op", "", false}));  // a read needs no confirmation
+  EXPECT_EQ(bus.last(1).at(0).details["op"], "fetch_params");
+  EXPECT_EQ(d1->calls, (std::vector<std::string>{"command_long:246", "fetch_params"}));
+}
+
 }  // namespace rs::app

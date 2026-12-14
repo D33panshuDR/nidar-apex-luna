@@ -188,6 +188,11 @@ svg .fence { fill: rgba(111, 159, 216, .05); stroke: #6f9fd8; stroke-width: 1.4;
 svg text.fence-far { fill: #ff8a80; font-weight: 700; }
 svg .fence.draft { stroke: var(--warn); fill: rgba(229, 163, 59, .07); }
 svg .fence-corner { fill: var(--warn); stroke: var(--sunken); stroke-width: 2; cursor: pointer; pointer-events: all; }
+svg .signal { opacity: .65; }
+svg .signal.good, .signal-legend .good::before { fill: var(--ok); background: var(--ok); }
+svg .signal.weak, .signal-legend .weak::before { fill: var(--warn); background: var(--warn); }
+svg .signal.bad, .signal-legend .bad::before { fill: var(--bad); background: var(--bad); }
+svg .signal.lost, .signal-legend .lost::before { fill: var(--sunken); background: var(--sunken); stroke: #fff; stroke-width: 1.5; opacity: 1; box-shadow: inset 0 0 0 1px #fff; }
 svg .trail { fill: none; stroke-width: 1.4; opacity: .5; }
 svg .target { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 3 2; }
 svg .veh { cursor: pointer; pointer-events: all; }
@@ -217,6 +222,23 @@ svg .task-line { stroke: #a98be0; stroke-dasharray: 4 3; opacity: .7; }
 .console-form { display: flex; gap: 8px; }
 #console-input { flex: 1; font: 13px var(--mono); padding: 6px 8px; }
 .console-form .btn { padding: 0 14px; }
+
+/* ------------------------------------------------------------------ parameters tab */
+#params-view { display: flex; flex-direction: column; gap: 10px; padding: 12px; height: calc(100% - 52px); background: var(--panel); }
+#param-search { width: 260px; }
+.param-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; }
+.param-body .table-wrap { border: 1px solid var(--line); }
+#params tbody tr { cursor: default; }
+#params .pname { font-family: var(--mono); }
+#params td:last-child { width: 100%; }
+#params input { width: 130px; font-variant-numeric: tabular-nums; }
+#params tr.staged { background: var(--accent-tint); }
+#params tr.staged input { border-color: var(--accent); }
+#params input.invalid { border-color: var(--bad); }
+.param-side { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+#param-log { list-style: none; margin: 0; padding: 6px 8px; flex: 1; overflow: auto; background: var(--sunken); border: 1px solid var(--line); font: 11.5px/1.6 var(--mono); }
+.signal-legend { display: inline-flex; gap: 12px; }
+.signal-legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; }
 
 /* ------------------------------------------------------------------ streams tab: tiles keep 16:9 pictures letterboxed */
 #streams-view { display: flex; flex-direction: column; gap: 10px; padding: 12px; height: calc(100% - 52px); background: var(--panel); }

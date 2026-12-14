@@ -308,6 +308,14 @@ void ArduCopterVehicle::set_param(std::string name, float value, std::string act
   params_.set(std::move(name), value, std::move(cb), std::move(actor));
 }
 
+void ArduCopterVehicle::fetch_params(Done done) {
+  if (auto st = require_connected("fetch_params"); !st) {
+    post_done(sched_, std::move(done), std::move(st));
+    return;
+  }
+  params_.fetch_all(std::move(done));
+}
+
 void ArduCopterVehicle::upload_fence(geo::Polygon poly, Done done) {
   if (auto st = require_connected("upload_fence"); !st) {
     post_done(sched_, std::move(done), std::move(st));

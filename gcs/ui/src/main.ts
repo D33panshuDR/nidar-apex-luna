@@ -10,6 +10,8 @@ import { api, describeError, MODULE_HEALTH, type Ack, type Board, type Connectio
 import { FenceEditor } from "./fence";
 import { FleetMap, type MapTarget } from "./map";
 import { ConsoleView } from "./console";
+import { ParamsView } from "./params";
+import { LIMITS, mergeSamples, type SignalMetric, type SignalSample } from "./signal";
 import { StreamsView } from "./streams";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -161,7 +163,7 @@ function settle(t: HTMLElement, kind: "ok" | "bad", text: string, sub = "") {
 }
 
 // Sends one request; tracks the vehicle outcome (OperationResult events) by correlation id.
-async function send(label: string, call: () => Promise<Ack>, trackOutcome = true): Promise<void> {
+async function send(label: string, call: () => Promise<Ack>, trackOutcome = true, outcomeS = 45): Promise<void> {
   const t = toast(`${label}…`, "pending");
   try {
     const ack = await call();
@@ -179,8 +181,8 @@ async function send(label: string, call: () => Promise<Ack>, trackOutcome = true
       const p = pending.get(ack.correlation_id);
       if (!p) return;
       pending.delete(ack.correlation_id);
-      settle(t, "bad", `${label}: no outcome after 45 s`, `${p.ok}/${p.expected} confirmed; check the event log`);
-    }, 45000);
+      settle(t, "bad", `${label}: no outcome after ${outcomeS} s`, `${p.ok}/${p.expected} confirmed; check the event log`);
+    }, outcomeS * 1000);
     pending.set(ack.correlation_id, { toast: t, label, expected, ok: 0, bad: [], timer });
   } catch (e) {
     settle(t, "bad", `${label}: failed`, String(e));
@@ -375,6 +377,27 @@ async function removeDrone(id: string) {
   await send(`remove ${id}`, () => api.removeVehicle(id, armed), false);
 }
 
+async function changeSysid(id: string) {
+  const now = vehicles.get(id)?.sysid;
+  const f = await askForm(`Change ${id}'s MAVLink ID (now ${now ?? "?"})`, [
+    { key: "sysid", label: "new sysid", value: "", type: "number", help: "1-254, not used by another drone or the GCS. The drone must be disarmed; its autopilot restarts if it needs to." },
+    { key: "save", label: "fleet.yaml", options: ["save", "only until rs_core restarts"], help: "rs_air on the drone reads its own fleet.yaml: change it there too" },
+  ]);
+  if (!f) return;
+  await send(`${id} sysid ${f.sysid}`, () => api.changeSysid(id, Number(f.sysid), f.save === "save", true), true, 130);
+}
+
+$("#gcs-id-btn").addEventListener("click", async () => {
+  let now: number;
+  try { now = await api.gcsSysid(); } catch (e) { toast(`cannot read the GCS ID: ${String(e)}`, "bad"); return; }
+  const f = await askForm(`Change this ground station's MAVLink ID (now ${now})`, [
+    { key: "sysid", label: "new sysid", value: String(now === 255 ? 254 : 255), type: "number",
+      help: "Written to every connected drone (they must be disarmed) and to fleet.yaml. Restart rs_core afterwards: the drones' GCS failsafe then " +
+        "follows the new ID. Set gcs.sysid on every drone's companion too, and BlockSrcSysIn in mavlink-router if you use it." },
+  ]);
+  if (f) await send(`GCS sysid ${f.sysid}`, () => api.changeGcsSysid(Number(f.sysid), true), true, 130);
+});
+
 $("#add-btn").addEventListener("click", () => void addDrone());
 $("#export-btn").addEventListener("click", async () => {
   try {
@@ -538,6 +561,7 @@ function buildPanel(v: Telemetry) {
     routeBox,
     h("h4", { cls: "sub-h", textContent: "Connection" }),
     h("div", { cls: "row" }, button("Diagnose link", () => void runDiag()),
+      button("Change sysid…", () => void changeSysid(id)),
       h("div", { cls: "spacer" }), button("Remove drone", () => void removeDrone(id), "btn danger tiny")),
     diagBox,
   );
@@ -657,6 +681,57 @@ async function loadFence() {
     renderMap();
   } catch (e) { void api.log("error", `cannot read the geofence: ${String(e)}`); }
 }
+// ------------------------------------------------------------------------------------------ signal map
+let signalSamples: SignalSample[] = [];
+const signalOn = $<HTMLInputElement>("#signal");
+const signalMetric = $<HTMLSelectElement>("#signal-metric");
+const signalVehicle = $<HTMLSelectElement>("#signal-vehicle");
+
+function renderSignal() {
+  const metric = signalMetric.value as SignalMetric;
+  const only = signalVehicle.value;
+  $("#signal-bar").classList.toggle("hidden", !signalOn.checked);
+  map.signal = signalOn.checked ? { metric, samples: only ? signalSamples.filter((s) => s.vehicle === only) : signalSamples } : null;
+  const { good, weak, unit } = LIMITS[metric];
+  const entry = (cls: string, text: string) => h("span", { cls, textContent: text });
+  $("#signal-legend").replaceChildren(
+    ...(metric === "rssi" ? [entry("good", `${good} ${unit} or better`), entry("weak", `to ${weak}`), entry("bad", `below ${weak}`)]
+      : [entry("good", `up to ${good} ${unit}`), entry("weak", `to ${weak}`), entry("bad", `over ${weak}`)]),
+    entry("lost", "link lost"));
+  renderMap();
+}
+
+async function pollSignal() {
+  if (!signalOn.checked || conn.state !== "connected") return;
+  try {
+    const last = signalSamples[signalSamples.length - 1]?.seq ?? 0;
+    const d = await api.signal(last, "", 0);
+    signalSamples = mergeSamples(signalSamples, d.samples, d.first_seq);
+    if (d.samples.length || !signalSamples.length) renderSignal();
+  } catch (e) { void api.log("error", `signal map: ${String(e)}`); }
+}
+setInterval(() => void pollSignal(), 2000);
+signalOn.addEventListener("change", () => { renderSignal(); void pollSignal(); });
+signalMetric.addEventListener("change", renderSignal);
+signalVehicle.addEventListener("change", renderSignal);
+$("#signal-clear").addEventListener("click", async () => {
+  await send("new signal map", () => api.clearSignal(), false);
+  signalSamples = [];
+  renderSignal();
+});
+$("#signal-range").addEventListener("click", async () => {
+  let d;
+  try { d = await api.signal(Number.MAX_SAFE_INTEGER, signalVehicle.value, 25); } catch (e) { toast(`signal: ${String(e)}`, "bad"); return; }
+  const rows = d.bands.map((b) => h("tr", {}, ...[
+    `${b.from_m.toFixed(0)}–${b.to_m.toFixed(0)} m`,
+    b.rssi_avg_dbm === null ? "not reported" : `${b.rssi_avg_dbm.toFixed(0)} dBm (worst ${b.rssi_min_dbm?.toFixed(0)})`,
+    `${b.loss_avg_pct.toFixed(1)} %`, b.rtt_avg_ms < 0 ? "?" : `${b.rtt_avg_ms.toFixed(0)} ms`, b.link_losses ? `${b.link_losses}×` : "–", String(b.samples),
+  ].map((t) => h("td", { textContent: t }))));
+  await askForm(`Link by distance from the pad · ${signalVehicle.value || "all drones"}`, [], rows.length
+    ? h("table", {}, h("thead", {}, h("tr", {}, ...["Distance", "Wi-Fi level", "Loss", "Round trip", "Link lost", "Samples"].map((t) => h("th", { textContent: t })))), h("tbody", {}, ...rows))
+    : h("p", { cls: "muted", textContent: "No samples yet: a drone needs a GPS position and a link." }));
+});
+
 $<HTMLInputElement>("#trails").addEventListener("change", (e) => {
   map.showTrails = (e.target as HTMLInputElement).checked;
   renderMap();
@@ -788,6 +863,7 @@ function addEvent(e: RsEvent) {
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
   if (e.type === "OperationResult") onOutcome(e);
   if (e.type === "GeofenceChanged") void loadFence();
+  paramsView.onEvent(e);
   if (e.severity >= 4 && e.type === "FailsafeTriggered") toast(e.message, "bad");
   if (paused || !eventVisible(e)) return;
   const list = $("#events");
@@ -850,6 +926,14 @@ function buildDev() {
   );
 }
 
+// ------------------------------------------------------------------------------------------ parameters
+const paramsView = new ParamsView($("#params-view"), {
+  confirm: async (message) => (await ask(message)) !== null,
+  askName: async () => (await ask("Save this drone's parameters as a preset. Name (letters, digits, - or _):", { value: "", placeholder: "scout-good" }))?.trim() || null,
+  toast: (text, kind, sub) => void toast(text, kind, sub),
+  send: (label, call, outcomeS) => send(label, call, true, outcomeS),
+});
+
 // ------------------------------------------------------------------------------------------ wiring
 let renderQueued = false;
 function scheduleRender() {
@@ -898,12 +982,23 @@ function showTab(tab: string): void {
   $("#console-view").classList.toggle("hidden", tab !== "console");
   if (tab === "streams") streams.show();
   else streams.hide();
+  $("#params-view").classList.toggle("hidden", tab !== "params");
   if (tab === "console") consoleView.show();
+  if (tab === "params") paramsView.show();
+  else paramsView.hide();
   if (tab === "ops") renderMap();
 }
 for (const b of document.querySelectorAll<HTMLButtonElement>(".tab")) b.addEventListener("click", () => showTab(b.dataset.tab ?? "ops"));
 
-await listen<VehicleInfo[]>("fleet", ({ payload }) => { fleetInfo = payload; streams.setFleet(payload); consoleView.setFleet(payload); });
+await listen<VehicleInfo[]>("fleet", ({ payload }) => { 
+  fleetInfo = payload;
+  streams.setFleet(payload);
+  consoleView.setFleet(payload);
+  paramsView.setFleet(payload);
+  const keep = signalVehicle.value;
+  signalVehicle.replaceChildren(new Option("all", ""), ...payload.map((v) => new Option(v.callsign, v.callsign)));
+  signalVehicle.value = payload.some((v) => v.callsign === keep) ? keep : "";
+});
 let routesSig = "";
 await listen<Route[]>("routes", ({ payload }) => {
   routes = payload;
@@ -926,6 +1021,8 @@ await listen<ConnectionInfo>("connection", ({ payload }) => {
   if (payload.state === "connected" && was !== "connected") {
     events.length = 0; // the core replays recent events on every new subscription
     $("#events").replaceChildren();
+    paramsView.resetLog();
+    signalSamples = [];  // a restarted core counts from 1 again
     void loadFence();
   }
   renderTop();

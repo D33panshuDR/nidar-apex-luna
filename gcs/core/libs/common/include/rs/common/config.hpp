@@ -140,4 +140,12 @@ inline constexpr size_t kMaxFenceVertices = 70;
 /// @return kConfig if the result would not read back as the same fence
 Result<std::string> replace_geofence(std::string_view policy_yaml, const GeofencePolicy& fence);
 
+/// @brief Returns the text of a fleet.yaml with one vehicle's `sysid` changed; every other byte stays.
+/// @return kNotFound if the file has no such callsign, kConfig if the new ID is already used in the file or the
+/// result would not read back
+Result<std::string> replace_vehicle_sysid(std::string_view fleet_yaml, std::string_view callsign, uint8_t sysid);
+
+/// Same for `gcs.sysid`. @return kNotFound if the file does not set it
+Result<std::string> replace_gcs_sysid(std::string_view fleet_yaml, uint8_t sysid);
+
 }  // namespace rs

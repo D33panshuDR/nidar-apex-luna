@@ -61,10 +61,14 @@ class FleetRegistry {
   /// @brief Bring a retired vehicle back. @return false if none is retired with this id
   bool restore(VehicleId id);
   const vehicle::IVehicle* find_retired(VehicleId id) const;
+  /// @brief Put `next` in the place of an active vehicle (its sysid changed). The old object stays alive like a
+  /// retired one, but cannot be restored. @return false if no active vehicle has this id
+  bool replace(VehicleId id, std::unique_ptr<vehicle::IVehicle> next);
 
  private:
   std::vector<std::unique_ptr<vehicle::IVehicle>> vehicles_;
   std::vector<std::unique_ptr<vehicle::IVehicle>> retired_;
+  std::vector<std::unique_ptr<vehicle::IVehicle>> replaced_;
 };
 
 }  // namespace rs::fleet

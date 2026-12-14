@@ -106,7 +106,8 @@ TEST_F(GatewayTest, SendsCommandOnIpAndReportsSent) {
 TEST_F(GatewayTest, NoLinkConfigIsRefusedReliableTaskQueuedAndFlushedOnRecovery) {
   make();
   mavlink_message_t p;
-  mavlink_msg_param_request_read_pack(255, 190, &p, 11, 1, "FS_GCS_ENABLE", -1);
+  const char id[16] = "FS_GCS_ENABLE";  // the pack function copies the whole field
+  mavlink_msg_param_request_read_pack(255, 190, &p, 11, 1, id, -1);
   auto r = gw->send({11}, p, {.cls = MessageClass::kConfig});
   ASSERT_FALSE(r);
   EXPECT_EQ(r.error().code, ErrorCode::kNoRoute);
@@ -239,7 +240,8 @@ TEST_F(GatewayTest, ConfigClassIsSentWhenHealthy) {
   feed(10s);
   ASSERT_EQ(gw->link_state({11}), CompositeLinkState::kIpHealthy);
   mavlink_message_t p;
-  mavlink_msg_param_request_read_pack(255, 190, &p, 11, 1, "RTL_ALT", -1);
+  const char id[16] = "RTL_ALT";
+  mavlink_msg_param_request_read_pack(255, 190, &p, 11, 1, id, -1);
   auto r = gw->send({11}, p, {.cls = MessageClass::kConfig});
   ASSERT_TRUE(r) << r.error().describe();
 }
@@ -304,6 +306,27 @@ TEST_F(GatewayTest, DiagnosticsListUnexpectedSysids) {
 
   EXPECT_EQ(gw->peer_diagnostics({11})["unexpected_sysids"], nlohmann::json::array({42}));
   EXPECT_TRUE(gw->peer_diagnostics({99}).empty());
+}
+
+TEST_F(GatewayTest, RenumberedPeerHearsTheNewSysidOnTheSameAdapter) {
+  make();
+  FakeVehicle renamed{42};
+  mocks[0]->inject(renamed.heartbeat());
+  EXPECT_TRUE(gw->stranger_heard({11}, 42, 5s));
+  EXPECT_FALSE(gw->stranger_heard({11}, 43, 5s));
+  sched.advance(6s);
+  EXPECT_FALSE(gw->stranger_heard({11}, 42, 5s));
+  int hb = 0;
+  auto sub = gw->subscribe({.sysid = 42, .msgids = {MAVLINK_MSG_ID_HEARTBEAT}}, [&](const InboundMessage& in) { hb += in.from.sysid; });
+
+  ASSERT_TRUE(gw->renumber_peer({11}, {42}));
+  mocks[0]->inject(renamed.heartbeat());
+
+  EXPECT_EQ(hb, 42);
+  EXPECT_FALSE(gw->peer_enabled({11}));
+  EXPECT_TRUE(gw->peer_enabled({42}));
+  EXPECT_EQ(gw->renumber_peer({11}, {50}).error().code, ErrorCode::kNotFound);
+  EXPECT_EQ(gw->renumber_peer({42}, {42}).error().code, ErrorCode::kConflict);
 }
 
 }  // namespace rs::comms

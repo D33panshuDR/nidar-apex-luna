@@ -12,6 +12,10 @@ Examples:
   rsctl preflight D1               rsctl fence show
   rsctl fence set --alt 45 --save -- 23.2910,77.2730 23.2910,77.2750 23.2930,77.2750
   rsctl fence upload D1
+  rsctl param list D1 FENCE        rsctl param save D1 d1-good.param
+  rsctl param diff D1 d1-good.param          rsctl -y param load D1 preset:scout-good
+  rsctl -y sysid D1 21 --save      rsctl -y gcs-sysid 254
+  rsctl signal D1 --band 50        rsctl signal --csv > walk.csv
   rsctl goto-group scouts -35.3632 149.1652 --spacing 8
   rsctl board                      rsctl dispatch D1 -35.3632 149.1652 --target 4
   rsctl auto on                    rsctl abort-task 3
@@ -25,6 +29,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import grpc
 from rs.v1 import routes_pb2
@@ -111,6 +116,26 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("param"); ps = pr.add_subparsers(dest="pcmd", required=True)
     g = ps.add_parser("get"); g.add_argument("vehicle"); g.add_argument("name")
     s = ps.add_parser("set"); s.add_argument("vehicle"); s.add_argument("name"); s.add_argument("value", type=float)
+
+    a = ps.add_parser("list", help="every parameter, or those containing TEXT (reads them from the drone the first time)")
+    a.add_argument("vehicle"); a.add_argument("text", nargs="?", default="")
+    a.add_argument("--read", action="store_true", help="read them from the drone again")
+    a = ps.add_parser("save", help="read every parameter and write a .param file"); a.add_argument("vehicle"); a.add_argument("file", type=Path)
+    for name, text in (("diff", "what a .param file would change"), ("load", "write the differences to a disarmed drone")):
+        a = ps.add_parser(name, help=text); a.add_argument("vehicle")
+        a.add_argument("source", metavar="FILE|preset:NAME")
+        a.add_argument("--all", action="store_true", help="also calibration, sensor and MAVLink IDs, which belong to one airframe")
+    ps.add_parser("presets", help="presets saved on the core's computer")
+    a = ps.add_parser("save-preset", help="save the drone's parameters as a preset"); a.add_argument("vehicle"); a.add_argument("name")
+    a.add_argument("--overwrite", action="store_true")
+    sub.add_parser("reboot", help="restart a disarmed drone's autopilot").add_argument("vehicle")
+    a = sub.add_parser("sysid", help="change a disarmed drone's MAVLink ID (its autopilot may restart)")
+    a.add_argument("vehicle"); a.add_argument("sysid", type=int); a.add_argument("--save", action="store_true", help="also edit the core's fleet.yaml")
+    a = sub.add_parser("gcs-sysid", help="show or change the core's own MAVLink ID, in fleet.yaml and every connected drone")
+    a.add_argument("sysid", type=int, nargs="?")
+    a = sub.add_parser("signal", help="link quality by distance from the pad")
+    a.add_argument("vehicle", nargs="?", default=""); a.add_argument("--band", type=float, default=25, help="distance step, m")
+    a.add_argument("--csv", action="store_true", help="print every sample instead"); a.add_argument("--clear", action="store_true")
 
     a = sub.add_parser("abort"); a.add_argument("--land", action="store_true", help="LAND_ALL instead of HOLD_ALL")
     sub.add_parser("recall", help="RTL all")
@@ -222,9 +247,25 @@ def run(args) -> int:
     elif c == "param":
         if args.pcmd == "get":
             print(f"{args.name} = {g.get_param(args.vehicle, args.name):g}")
-        else:
+        elif args.pcmd == "set":
             g.set_param(args.vehicle, args.name, args.value)
             print(f"{args.name} = {args.value:g} (verified)")
+        else:
+            return _param(g, args)
+    elif c == "reboot":
+        _print_ack(g.reboot(args.vehicle), args.json)
+    elif c == "sysid":
+        g.change_sysid(args.vehicle, args.sysid, args.save)
+        print(f"{args.vehicle} now has sysid {args.sysid}; set it in the drone's own fleet.yaml too and restart rs_air")
+    elif c == "gcs-sysid":
+        if args.sysid is None:
+            print(g.gcs_sysid())
+        else:
+            g.change_gcs_sysid(args.sysid)
+            print(f"saved: restart rs_core to use sysid {args.sysid}, and set it in every drone's fleet.yaml. "
+                  "Drones that were not connected still expect the old ID: rsctl events --replay 5")
+    elif c == "signal":
+        _signal(g, args)
     elif c == "abort":
         _print_ack(g.abort(args.land), args.json)
     elif c == "recall":
@@ -325,6 +366,66 @@ def _fence(g: Gcs, args) -> None:
         _print_ack(g.upload_geofence(args.vehicle), args.json)
 
 
+def _param(g: Gcs, args) -> int:
+    pc = args.pcmd
+    if pc == "presets":
+        print("\n".join(g.param_presets()) or "no presets saved")
+        return 0
+    known = g.param_list(args.vehicle, with_values=False)
+    if known.state != "READY" or known.received < known.expected or pc in ("save", "save-preset", "load") or getattr(args, "read", False):
+        print(f"reading parameters from {args.vehicle}...", file=sys.stderr)
+        known = g.fetch_params(args.vehicle)
+        if known.received < known.expected:
+            print(f"warning: only {known.received} of {known.expected} arrived", file=sys.stderr)
+    if pc == "list":
+        for p in g.param_list(args.vehicle).params:
+            if args.text.upper() in p.name:
+                print(f"{p.name:<17}{p.value:.7g}")
+    elif pc == "save":
+        args.file.write_text(g.export_params(args.vehicle), encoding="utf-8")
+        print(f"saved {args.file}")
+    elif pc == "save-preset":
+        _print_ack(g.save_param_preset(args.vehicle, args.name, args.overwrite), args.json)
+    else:
+        preset = args.source.removeprefix("preset:") if args.source.startswith("preset:") else ""
+        c = g.compare_params(args.vehicle, "" if preset else Path(args.source).read_text(encoding="utf-8-sig"), preset)
+        todo = [d for d in c.diffs if d.HasField("current") and (args.all or not d.unit_specific)]
+        for d in c.diffs:
+            now = f"{d.current:.7g}" if d.HasField("current") else "-"
+            note = "" if d in todo else "  (not on this drone)" if not d.HasField("current") else "  (belongs to one airframe: skipped without --all)"
+            print(f"{d.name:<17}{now:>14} -> {d.wanted:.7g}{note}")
+        print(f"{c.compared} compared, {len(c.diffs)} differ")
+        if pc == "load" and todo:
+            failed = g.set_params(args.vehicle, {d.name: d.wanted for d in todo})
+            for name, why in failed.items():
+                print(f"NOT written: {name}: {why}")
+            print(f"{len(todo) - len(failed)} written and verified; some take effect only after: rsctl reboot {args.vehicle}")
+            return 1 if failed else 0
+    return 0
+
+
+def _signal(g: Gcs, args) -> None:
+    if args.clear:
+        _print_ack(g.clear_signal(), args.json)
+        return
+    s = g.signal(args.vehicle, args.band)
+    if args.csv:
+        print("ts_unix_ms,vehicle,lat_deg,lon_deg,alt_rel_m,distance_m,link,rssi_dbm,loss_pct,rtt_ms")
+        for x in s.samples:
+            if args.vehicle in ("", x.vehicle):
+                rssi = f"{x.rssi_dbm:.0f}" if x.HasField("rssi_dbm") else ""
+                print(f"{x.ts_unix_ms},{x.vehicle},{x.lat_deg:.7f},{x.lon_deg:.7f},{x.alt_rel_m:.1f},{x.distance_m:.1f},"
+                      f"{int(x.link)},{rssi},{x.loss_pct:.1f},{f'{x.rtt_ms:.0f}' if x.rtt_ms >= 0 else ''}")
+        return
+    if not s.bands:
+        print("no samples yet: a drone needs a GPS position and a link")
+    for b in s.bands:
+        rssi = f"{b.rssi_avg_dbm:4.0f} dBm (worst {b.rssi_min_dbm:.0f})" if b.HasField("rssi_avg_dbm") else "Wi-Fi level not reported"
+        rtt = f"{b.rtt_avg_ms:.0f} ms" if b.rtt_avg_ms >= 0 else "?"
+        print(f"{b.from_m:5.0f}-{b.to_m:<5.0f} m  {rssi:<26} loss {b.loss_avg_pct:4.1f}%  rtt {rtt:<8} {b.samples} samples"
+              + (f"  LINK LOST x{b.link_losses}" if b.link_losses else ""))
+
+
 def _route(g: Gcs, args) -> None:
     rc = args.rcmd
     if rc == "start":
@@ -350,6 +451,9 @@ def main(argv=None) -> int:
     except OutcomeTimeout as e:
         print(f"timeout: {e}", file=sys.stderr)
         return 4
+    except OSError as e:  # after OutcomeTimeout, which is one: a parameter file that cannot be read or written
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     except grpc.RpcError as e:
         print(f"rs_core unreachable at {args.addr}: {e.code().name}: {e.details()}", file=sys.stderr)
         return 5

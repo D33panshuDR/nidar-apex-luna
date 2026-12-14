@@ -16,7 +16,7 @@ There are four links, each with one job:
   - C headers, generated at build time (`gcs/core/third_party/mavlink`).
   - Python, from `pixi run mavlink-py`, written to `shared/py/rs_common/dialect/rescueswarm.py`. This file is not committed.
 - **Message ids:** 52500–52599.
-- **Who sends what:** `rs_air` sends from component 191 (`MAV_COMP_ID_ONBOARD_COMPUTER`) using the drone's sysid. `rs_core` sends from sysid 255, compid 190.
+- **Who sends what:** `rs_air` sends from component 191 (`MAV_COMP_ID_ONBOARD_COMPUTER`) using the drone's sysid. `rs_core` sends from `gcs.sysid` (default 255), compid 190. `rs_air` listens only to the `gcs.sysid` in its own `fleet.yaml`.
 
 ### Messages
 
@@ -28,6 +28,8 @@ There are four links, each with one job:
 | 52506 | `RS_DELIVERY_STATUS` | delivery drone → GCS | `task_id`, `phase`, `kits` bitmask, `reason`. Sent on every phase change, and at 1 Hz while a task is active. |
 | 52507 | `RS_MODULE_STATUS` | drone → GCS, 1 Hz | `rs_air` health for the connection-debug panel: `role`, `health` bits, `uptime_s`, `version`. |
 | 52502–52504 | `RS_VEHICLE_STATUS_COMPACT`, `RS_GCS_BEACON`, `RS_DROP_STATUS` | | Reserved for the LoRa bridge. Not used on IP. |
+
+`rs_air` also sends the standard `NAMED_VALUE_FLOAT` with the name `WIFI_RSSI` at 1 Hz: the Wi-Fi level its computer receives, in dBm. It is left out when the computer has no Wi-Fi connection, and in simulation (`--gcs` on this host).
 
 ### Delivery phases (`RS_DELIVERY_STATUS.phase`)
 

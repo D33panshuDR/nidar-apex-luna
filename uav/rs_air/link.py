@@ -51,9 +51,10 @@ def _is_rs(msg: mav.MAVLink_message) -> bool:
 class RouterLink:
     """GCS traffic shares the FC connection (mavlink-router endpoint)."""
 
-    def __init__(self, fci: MavlinkFci, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, fci: MavlinkFci, clock: Callable[[], float] = time.monotonic, gcs_sysid: int = GCS_SYSID) -> None:
         self.fci = fci
         self.clock = clock
+        self.gcs_sysid = gcs_sysid
         self.last_gcs_rx = float("-inf")
         self._handlers: list[GcsHandler] = []
         fci.observers.append(self._observe)
@@ -65,7 +66,7 @@ class RouterLink:
         self.fci.conn.mav.send(msg)
 
     def _observe(self, msg: mav.MAVLink_message) -> None:
-        if msg.get_srcSystem() != GCS_SYSID:
+        if msg.get_srcSystem() != self.gcs_sysid:
             return
         self.last_gcs_rx = self.clock()
         if _is_rs(msg):
@@ -77,9 +78,10 @@ class BridgeLink:
     """rs_air is the drone's UDP client of the GCS and relays FC <-> GCS traffic."""
 
     def __init__(self, fci: MavlinkFci, gcs_host: str, gcs_port: int, sysid: int,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, gcs_sysid: int = GCS_SYSID) -> None:
         self.fci = fci
         self.clock = clock
+        self.gcs_sysid = gcs_sysid
         self.addr = (gcs_host, gcs_port)
         self.last_gcs_rx = float("-inf")
         self.rx_bytes = 0
@@ -125,7 +127,7 @@ class BridgeLink:
             for msg in self._parser.parse_buffer(data) or []:
                 if msg.get_type() == "BAD_DATA":
                     continue
-                if msg.get_srcSystem() == GCS_SYSID:
+                if msg.get_srcSystem() == self.gcs_sysid:
                     self.last_gcs_rx = self.clock()
                 if _is_rs(msg):
                     for h in self._handlers:

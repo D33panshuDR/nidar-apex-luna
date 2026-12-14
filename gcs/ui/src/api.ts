@@ -1,6 +1,8 @@
 // Typed wrappers around the Tauri backend (a gRPC client of rs_core). Nothing here blocks: every call is a
 // promise with a hard deadline enforced in Rust.
 import { type Channel, invoke } from "@tauri-apps/api/core";
+import type { ParamDiff } from "./param-edit";
+import type { SignalBand, SignalSample } from "./signal";
 
 export interface Telemetry {
   callsign: string; sysid: number; connected: boolean; link_state: string; mode: string; armed: boolean;
@@ -76,6 +78,13 @@ export interface PreflightCheck { id: string; label: string; result: CheckResult
 export type PreflightReport =
   | { ok: true; result: CheckResult; checks: PreflightCheck[] }
   | { ok: false; error?: ErrorInfo | null };
+/** A drone's parameters as the core last read them; `params` is filled only when asked for. */
+export type ParamList =
+  | { ok: true; state: "NONE" | "LOADING" | "READY"; received: number; expected: number; age_s: number; last_error: string;
+      params: Array<{ name: string; value: number }> }
+  | { ok: false; error?: ErrorInfo | null };
+export type ParamComparison = { ok: true; diffs: ParamDiff[]; compared: number } | { ok: false; error?: ErrorInfo | null };
+export interface SignalData { samples: SignalSample[]; bands: SignalBand[]; first_seq: number }
 export type TargetCmd =
   | { kind: "dispatch"; vehicle: string; target_id: number; lat: number; lon: number; drop_alt_m?: number }
   | { kind: "abort"; task_id: number }
@@ -111,6 +120,27 @@ export const api = {
   dev: (cmd: DevCmd) => invoke<Ack>("dev_command", { cmd }),
   getParam: (vehicle: string, name: string) =>
     invoke<{ ok: boolean; name: string; value: number; error?: ErrorInfo | null }>("get_param", { vehicle, name }),
+  /** Read every parameter of a disarmed drone into the core; follow it with listParams. */
+  fetchParams: (vehicle: string) => invoke<Ack>("fetch_params", { vehicle }),
+  listParams: (vehicle: string, withValues: boolean) => invoke<ParamList>("list_params", { vehicle, withValues }),
+  /** What a .param text or a saved preset would change. */
+  compareParams: (vehicle: string, wanted: { text?: string; preset?: string }) =>
+    invoke<ParamComparison>("compare_params", { vehicle, text: wanted.text ?? "", preset: wanted.preset ?? "" }),
+  /** Write several parameters; the outcome is a ParamsApplied event. */
+  setParams: (vehicle: string, params: Array<{ name: string; value: number }>, confirmed: boolean) =>
+    invoke<Ack>("set_params", { vehicle, params, confirmed }),
+  paramPresets: () => invoke<string[]>("param_presets"),
+  saveParamPreset: (vehicle: string, name: string, overwrite: boolean) => invoke<Ack>("save_param_preset", { vehicle, name, overwrite }),
+  /** Restart a disarmed drone's autopilot. */
+  reboot: (vehicle: string, confirmed: boolean) => invoke<Ack>("reboot", { vehicle, confirmed }),
+  /** Change a drone's MAVLink ID: writes it, restarts the autopilot if needed, moves the fleet entry. Up to ~100 s. */
+  changeSysid: (vehicle: string, sysid: number, save: boolean, confirmed: boolean) =>
+    invoke<Ack>("change_sysid", { vehicle, sysid, save, confirmed }),
+  gcsSysid: () => invoke<number>("gcs_sysid"),
+  /** Change this ground station's own ID in fleet.yaml and every connected drone; needs a restart of rs_core. */
+  changeGcsSysid: (sysid: number, confirmed: boolean) => invoke<Ack>("change_gcs_sysid", { sysid, confirmed }),
+  signal: (afterSeq: number, vehicle: string, bandWidthM: number) => invoke<SignalData>("get_signal", { afterSeq, vehicle, bandWidthM }),
+  clearSignal: () => invoke<Ack>("clear_signal"),
   dump: () => invoke<string>("dump_state"),
   addVehicle: (req: AddVehicleReq) => invoke<Ack>("add_vehicle", { req }),
   removeVehicle: (vehicle: string, force: boolean) => invoke<Ack>("remove_vehicle", { vehicle, force }),
