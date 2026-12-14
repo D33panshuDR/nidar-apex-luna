@@ -48,6 +48,7 @@ class FakeVehicle final : public vehicle::IVehicle {
   CommandId return_to_launch(vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("rtl", std::move(d)); }
   CommandId land(vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("land", std::move(d)); }
   CommandId set_servo(uint8_t, uint16_t, vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); return record("servo", std::move(d)); }
+  CommandId set_home(double lat, double lon, vehicle::CommandContext c, vehicle::Done d) override { ctxs.push_back(c); homes.push_back({lat, lon}); return record("set_home", std::move(d)); }
   CommandId command_long(vehicle::CommandRequest r, vehicle::CommandCallback cb) override {
     calls.push_back("command_long:" + std::to_string(r.command));
     if (cb) cb({CommandId{"c"}, r.command, next_status, {}, 0, {}});
@@ -80,6 +81,7 @@ class FakeVehicle final : public vehicle::IVehicle {
   std::vector<vehicle::CommandContext> ctxs;
   std::vector<vehicle::GotoTarget> gotos;
   std::vector<geo::Polygon> fences;
+  std::vector<geo::LatLon> homes;
   Status next_status = ok();
 };
 

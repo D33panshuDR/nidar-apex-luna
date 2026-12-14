@@ -200,6 +200,11 @@ inline Result<comms::MsgHandle> FakePipeline::send(comms::PeerId, const mavlink_
   sent.push_back(msg);
   if (autopilot && state != comms::CompositeLinkState::kNoLink) {
     if (msg.msgid == MAVLINK_MSG_ID_COMMAND_LONG) autopilot->on_command(msg);
+    if (msg.msgid == MAVLINK_MSG_ID_COMMAND_INT) {
+      mavlink_message_t same;  // acknowledged the same way
+      mavlink_msg_command_long_pack(msg.sysid, msg.compid, &same, 11, 1, mavlink_msg_command_int_get_command(&msg), 0, 0, 0, 0, 0, 0, 0, 0);
+      autopilot->on_command(same);
+    }
     if (msg.msgid == MAVLINK_MSG_ID_PARAM_SET || msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_READ) autopilot->on_param(msg);
     if (msg.msgid == MAVLINK_MSG_ID_PARAM_REQUEST_LIST) autopilot->on_param_list();
   }

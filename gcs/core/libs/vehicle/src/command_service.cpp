@@ -105,9 +105,15 @@ void CommandService::transmit() {
   ++p.attempts;
   mavlink_message_t m;
   const auto& a = p.req.params;
-  mavlink_msg_command_long_pack(gcs_sysid_, gcs_compid_, &m, vc_.id.sysid, p.req.target_compid, p.req.command,
-                                static_cast<uint8_t>(std::min(p.attempts - 1, 255)), a[0], a[1], a[2], a[3], a[4],
-                                a[5], a[6]);
+  if (const auto& at = p.req.location) {
+    mavlink_msg_command_int_pack(gcs_sysid_, gcs_compid_, &m, vc_.id.sysid, p.req.target_compid, MAV_FRAME_GLOBAL, p.req.command, 0, 0, a[0],
+                                 a[1], a[2], a[3], static_cast<int32_t>(std::lround(at->lat_deg * 1e7)),
+                                 static_cast<int32_t>(std::lround(at->lon_deg * 1e7)), at->alt_amsl_m);
+  } else {
+    mavlink_msg_command_long_pack(gcs_sysid_, gcs_compid_, &m, vc_.id.sysid, p.req.target_compid, p.req.command,
+                                  static_cast<uint8_t>(std::min(p.attempts - 1, 255)), a[0], a[1], a[2], a[3], a[4],
+                                  a[5], a[6]);
+  }
   comms::SendOptions o{.cls = cls_for(p.req.ctx.priority), .ttl = std::chrono::duration_cast<std::chrono::milliseconds>(ack_timeout()),
                        .reliable = false, .correlation_id = p.req.ctx.correlation_id};
   auto r = pipe_.send({vc_.id.sysid}, m, o);

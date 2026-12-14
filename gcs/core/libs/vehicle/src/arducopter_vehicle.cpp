@@ -298,6 +298,30 @@ CommandId ArduCopterVehicle::set_servo(uint8_t channel, uint16_t pwm, CommandCon
   return op;
 }
 
+CommandId ArduCopterVehicle::set_home(double lat_deg, double lon_deg, CommandContext ctx, Done done) {
+  const CommandId op{new_id("op")};
+  const auto refuse = [&](Error e) {
+    post_done(sched_, std::move(done), fail(std::move(e)));
+    return op;
+  };
+  if (auto st = require_connected("set_home"); !st) return refuse(std::move(st.error()));
+  // ArduPilot reads 0,0 as "use the current position", with the current altitude.
+  if (!(std::fabs(lat_deg) <= 90 && std::fabs(lon_deg) <= 180) || (lat_deg == 0 && lon_deg == 0)) {
+    return refuse(make_error(ErrorCode::kInvalidArgument, "home position invalid")
+                      .with("lat", fmt::format("{}", lat_deg))
+                      .with("lon", fmt::format("{}", lon_deg)));
+  }
+  const auto t = telem_.snapshot();
+  if (!t->home_set && t->armed) return refuse(make_error(ErrorCode::kConflict, "the home altitude is not known while flying"));
+  if (!t->home_set && !t->has_position) return refuse(make_error(ErrorCode::kConflict, "the drone has no position yet"));
+  CommandRequest req{MAV_CMD_DO_SET_HOME, {}, MAV_COMP_ID_AUTOPILOT1, with_correlation(ctx, op),
+                     CommandLocation{lat_deg, lon_deg, t->home_set ? t->home_alt_amsl_m : t->alt_amsl_m}};
+  cmds_.submit(std::move(req), [done = std::move(done)](const CommandOutcome& o) {
+    if (done) done(o.status);
+  });
+  return op;
+}
+
 CommandId ArduCopterVehicle::command_long(CommandRequest req, CommandCallback cb) {
   return cmds_.submit(std::move(req), std::move(cb));
 }

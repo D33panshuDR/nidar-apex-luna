@@ -72,6 +72,10 @@ class FleetCommander {
   /// @brief Write the current geofence polygon to one disarmed vehicle's autopilot. Does not change FENCE_* parameters.
   Result<Accepted> upload_geofence(std::string_view vehicle, const Actor& a);
 
+  /// @brief Move one vehicle's home, also in flight. See IVehicle::set_home.
+  /// @return kRejectedByPolicy, kInvalidArgument (not exactly one vehicle) or kOutsideFence: RTL would leave the fence
+  Result<Accepted> set_home(std::string_view vehicle, double lat, double lon, const Actor& a);
+
   Result<Accepted> hold(std::string_view vehicle, const Actor& a);
   Result<Accepted> rtl(std::string_view vehicle, const Actor& a);
   Result<Accepted> land(std::string_view vehicle, const Actor& a);

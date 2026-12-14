@@ -1,5 +1,5 @@
 #pragma once
-// CommandService: reliable COMMAND_LONG delivery to one vehicle (doc 03 M3).
+// CommandService: reliable COMMAND_LONG / COMMAND_INT delivery to one vehicle (doc 03 M3).
 //  * one command in flight per vehicle; a priority queue (SAFETY > MISSION > DEV) behind it
 //  * ACK timeout derived from the pipeline's expected RTT; retries with confirmation++
 //  * MAV_RESULT_IN_PROGRESS extends the deadline; TEMPORARILY_REJECTED retries after a backoff
@@ -31,11 +31,20 @@ struct CommandContext {
   Priority priority{Priority::kMission};
 };
 
+// A global position (altitude AMSL) for commands that take one.
+struct CommandLocation {
+  double lat_deg{0};
+  double lon_deg{0};
+  float alt_amsl_m{0};
+};
+
 struct CommandRequest {
   uint16_t command{0};
   std::array<float, 7> params{};
   uint8_t target_compid{1};
   CommandContext ctx;
+  // Replaces params 5-7 and sends COMMAND_INT: a float in COMMAND_LONG would be up to a metre off.
+  std::optional<CommandLocation> location{};
 };
 
 struct CommandOutcome {

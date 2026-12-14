@@ -68,6 +68,5 @@ Every step carries an id through every log: `track_id` and `report_seq` for repo
 
 - **LoRa backup link.** See [protocol](../reference/protocol.md#3-lora-fixed-set-planned).
 - **Real camera driver and detector.** `survey.detector: camera` runs the camera pipeline with stubs (`StubCamera`, `StubDetector`). See [work-on-geotagging.md](../how-to/work-on-geotagging.md).
-- **Map tiles.** The map is an offline ENU plot.
 - **Multiple kits per person.**
 - **AMSL altitudes.** Goto uses altitudes relative to home only.

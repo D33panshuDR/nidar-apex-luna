@@ -278,6 +278,20 @@ Result<Accepted> FleetCommander::upload_geofence(std::string_view v, const Actor
                   });
 }
 
+Result<Accepted> FleetCommander::set_home(std::string_view v, double lat, double lon, const Actor& a) {
+  auto vs = fleet_.resolve(v);
+  if (!vs) return fail(vs.error());
+  if (vs->size() != 1) return fail(ErrorCode::kInvalidArgument, "set home of one vehicle at a time");
+  const nlohmann::json params{{"lat", lat}, {"lon", lon}};
+  if (auto st = fleet::check_geofence({lat, lon}, 0, cfg_.policy.geofence, cfg_.policy.failsafe.fence_margin_m); !st) {
+    audit("set_home", v, a, params, st);
+    return fail(std::move(st.error()));
+  }
+  return dispatch("set_home", v, Kind::kIntervention, a, params, [&](vehicle::IVehicle& x, const auto& ctx) {
+    return x.set_home(lat, lon, ctx, reporter("set_home", x.config().callsign, ctx.correlation_id));
+  });
+}
+
 Result<Accepted> FleetCommander::set_servo(std::string_view v, uint8_t ch, uint16_t pwm, const Actor& a) {
   return dispatch("set_servo", v, Kind::kIntervention, a, {{"channel", ch}, {"pwm", pwm}},
                   [&](vehicle::IVehicle& x, const auto& ctx) {

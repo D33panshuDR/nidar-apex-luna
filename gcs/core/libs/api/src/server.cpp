@@ -207,6 +207,11 @@ class VehicleSvc final : public pb::VehicleService::Service {
                               r->bypass_checks(), a);
     });
   }
+  Status SetHome(ServerContext* c, const pb::SetHomeRequest* r, pb::CommandAck* ack) override {
+    return run(c, ack, r->confirmed(), [&](app::FleetCommander& fc, const app::Actor& a) {
+      return fc.set_home(r->vehicle().vehicle(), r->lat_deg(), r->lon_deg(), a);
+    });
+  }
   Status Hold(ServerContext* c, const pb::SimpleVehicleRequest* r, pb::CommandAck* ack) override {
     return run(c, ack, r->confirmed(), [&](app::FleetCommander& fc, const app::Actor& a) { return fc.hold(r->vehicle().vehicle(), a); });
   }

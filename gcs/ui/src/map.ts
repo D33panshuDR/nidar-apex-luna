@@ -1,11 +1,15 @@
-// Offline local map: flat-earth ENU around a reference point, auto-fitted to the fleet. No tiles, so it
-// works on a field laptop with no internet.
+// Local map: flat-earth ENU around a reference point, auto-fitted to the fleet until the operator zooms or drags it.
+// The OpenStreetMap background is optional: everything else works on a field laptop with no internet.
 import type { Geofence, Route, DeliveryTask, Target, Telemetry } from "./api";
+import { tilesFor, type TileStore } from "./tiles";
 import { signalCells, type SignalMetric, type SignalSample } from "./signal";
 
 const R = 6378137;
 const NEAR_M = 2000;  // a fence farther away than this belongs to another field
 const SIGNAL_CELL_PX = 9;
+const DRAG_PX = 4;  // less is a click
+const MIN_RADIUS_M = 5;
+const MAX_RADIUS_M = 20_000;  // beyond this the flat-earth plot is visibly off
 const SVG = "http://www.w3.org/2000/svg";
 // Vehicle identity colors. They avoid the status hues (green/amber/red in styles.css) so a drone's own color
 // is never read as a warning. Keep in step with the tokens there.
@@ -22,6 +26,12 @@ const TARGET_COLORS: Record<string, string> = {
   CANDIDATE: "#e5a33b", CONFIRMED: "#f0564a", TASKED: "#a98be0", DELIVERED: "#6fbf73", FAILED: "#7d858d", REJECTED: "#545c64",
 };
 
+/** Distance in metres between two nearby points. */
+export function distanceM(lat0: number, lon0: number, lat1: number, lon1: number): number {
+  const rad = Math.PI / 180;
+  return Math.hypot((lat1 - lat0) * rad, (lon1 - lon0) * rad * Math.cos(lat0 * rad)) * R;
+}
+
 export class FleetMap {
   private ref: LatLon | null = null;
   private trails = new Map<string, Array<[number, number]>>();
@@ -30,14 +40,22 @@ export class FleetMap {
   private cx = 0;
   private cy = 0;
   showTrails = true;
+  /** OpenStreetMap background, or null for none. */
+  tiles: TileStore | null = null;
+  /** The view the operator chose (centre and half-width in metres), or null to fit everything. */
+  private view: { e: number; n: number; radius: number } | null = null;
+  private radius = 30;
+  private tileLayer = document.createElementNS(SVG, "g");
+  private tileImages = new Map<string, SVGImageElement>();
+  private redraw: () => void = () => {};
   /** Link samples to colour the map with, or null when the signal map is off. */
   signal: { samples: SignalSample[]; metric: SignalMetric } | null = null;
   /** Geofence in use. */
   fence: Geofence | null = null;
   /** Corners being edited (drawn instead of `fence`), or null. */
   fenceDraft: LatLon[] | null = null;
-  /** Half-width of the view in metres while editing; the operator zooms with the buttons. */
-  editRadiusM = 150;
+  /** Smallest half-width of the fitted view in metres while editing. */
+  private readonly editRadiusM = 150;
 
   constructor(
     private svg: SVGSVGElement,
@@ -45,8 +63,40 @@ export class FleetMap {
     private onClickPoint: (p: LatLon) => void,
     private onSelectTarget: (id: number) => void = () => {},
     private onFenceCorner: (index: number) => void = () => {},
+    /** Position under the cursor, or null when it leaves the map. */
+    private onHover: (p: LatLon | null) => void = () => {},
+    /** Whether the operator has moved the view away from the fitted one. */
+    private onViewChanged: (manual: boolean) => void = () => {},
   ) {
+    this.tileLayer.setAttribute("class", "tiles");
+    let drag: { x: number; y: number; moved: boolean } | null = null;
+    let dragged = false;  // the click that ends a drag is not a click on the map
+    svg.addEventListener("pointerdown", (ev) => {
+      dragged = false;
+      if (ev.button === 0) drag = { x: ev.clientX, y: ev.clientY, moved: false };
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      this.onHover(this.at(ev));
+      if (!drag || !this.ref) return;
+      const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < DRAG_PX) return;
+      if (!drag.moved) svg.setPointerCapture(ev.pointerId);  // from here on, or a click would never reach a marker
+      const { e, n } = this.centre();
+      this.setView({ e: e - dx / this.scale, n: n + dy / this.scale, radius: this.radius });
+      drag = { x: ev.clientX, y: ev.clientY, moved: true };
+      dragged = true;
+    });
+    const end = () => { drag = null; };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+    svg.addEventListener("pointerleave", () => this.onHover(null));
+    svg.addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const r = svg.getBoundingClientRect();
+      this.zoom(Math.exp(Math.max(-100, Math.min(100, ev.deltaY)) * 0.002), ev.clientX - r.left, ev.clientY - r.top);
+    }, { passive: false });
     svg.addEventListener("click", (ev) => {
+      if (dragged) { dragged = false; return; }
       const t = ev.target as Element;
       const corner = t.closest?.(".fence-corner");
       if (corner) {
@@ -63,12 +113,38 @@ export class FleetMap {
         this.onSelect(veh.getAttribute("data-id") ?? "");
         return;
       }
-      if (!this.ref) return;
-      const r = svg.getBoundingClientRect();
-      const e = (ev.clientX - r.left - this.cx) / this.scale;
-      const n = -(ev.clientY - r.top - this.cy) / this.scale;
-      this.onClickPoint(this.fromEnu(e, n));
+      const p = this.at(ev);
+      if (p) this.onClickPoint(p);
     });
+  }
+
+  private at(ev: MouseEvent): LatLon | null {
+    if (!this.ref) return null;
+    const r = this.svg.getBoundingClientRect();
+    return this.fromEnu((ev.clientX - r.left - this.cx) / this.scale, -(ev.clientY - r.top - this.cy) / this.scale);
+  }
+
+  private centre(): { e: number; n: number } {
+    return { e: ((this.svg.clientWidth || 600) / 2 - this.cx) / this.scale, n: (this.cy - (this.svg.clientHeight || 400) / 2) / this.scale };
+  }
+
+  private setView(v: { e: number; n: number; radius: number } | null): void {
+    this.view = v;
+    this.onViewChanged(v !== null);
+    this.redraw();
+  }
+
+  /** Show everything again. */
+  fit(): void { this.setView(null); }
+
+  /** Make the view `factor` times as wide, keeping the point at (x, y) of the map (default: its middle) in place. */
+  zoom(factor: number, x = (this.svg.clientWidth || 600) / 2, y = (this.svg.clientHeight || 400) / 2): void {
+    if (!this.ref) return;
+    const radius = Math.max(MIN_RADIUS_M, Math.min(MAX_RADIUS_M, this.radius * factor));
+    const f = radius / this.radius;
+    const e = (x - this.cx) / this.scale, n = (this.cy - y) / this.scale;
+    const c = this.centre();
+    this.setView({ e: e + (c.e - e) * f, n: n + (c.n - n) * f, radius });
   }
 
   color(id: string): string {
@@ -99,6 +175,7 @@ export class FleetMap {
 
   render(vehicles: Telemetry[], selected: string | null, target: MapTarget | null,
     overlay: MapOverlay = { targets: [], tasks: [], routes: [] }, selectedTarget: number | null = null): void {
+    this.redraw = () => this.render(vehicles, selected, target, overlay, selectedTarget);
     const located = vehicles.filter((v) => v.home_set || (v.lat_deg !== 0 && v.lon_deg !== 0));
     if (!this.ref && located.length === 0 && overlay.targets.length > 0) {
       this.ref = { lat: overlay.targets[0].lat_deg, lon: overlay.targets[0].lon_deg };
@@ -114,7 +191,7 @@ export class FleetMap {
     const w = this.svg.clientWidth || 600;
     const h = this.svg.clientHeight || 400;
     this.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
+    this.svg.replaceChildren(this.tileLayer);  // kept, so the images are not decoded again on every update
     if (!this.ref) {
       this.text(w / 2 - 90, h / 2, "waiting for vehicle positions…");
       return;
@@ -142,15 +219,21 @@ export class FleetMap {
     for (const s of this.signal?.samples ?? []) pts.push(this.toEnu(s.lat_deg, s.lon_deg));
     if (this.fenceDraft) maxR = this.editRadiusM;
     for (const [e, n] of pts) maxR = Math.max(maxR, Math.abs(e) * 1.15, Math.abs(n) * 1.15);
+    if (this.view) maxR = this.view.radius;
+    this.radius = maxR;
     this.scale = Math.min(w, h) / 2 / maxR;
-    this.cx = w / 2;
-    this.cy = h / 2;
+    this.cx = w / 2 - (this.view?.e ?? 0) * this.scale;
+    this.cy = h / 2 + (this.view?.n ?? 0) * this.scale;
     const X = (e: number) => this.cx + e * this.scale;
     const Y = (n: number) => this.cy - n * this.scale;
 
-    // Range rings (nice steps) and axes.
-    const step = [5, 10, 20, 25, 50, 100, 200, 500].find((s) => maxR / s <= 5) ?? 1000;
-    for (let r = step; r <= maxR * 1.5; r += step) {
+    this.renderTiles(w, h);
+
+    // Range rings (nice steps) and axes; only the rings that can cross the view.
+    const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, 2000].find((s) => maxR / s <= 5) ?? 5000;
+    const reach = Math.hypot(w, h) / 2 / this.scale;
+    const away = Math.hypot(this.view?.e ?? 0, this.view?.n ?? 0);
+    for (let r = step * Math.max(1, Math.floor((away - reach) / step)); r <= away + reach; r += step) {
       this.el("circle", { class: "ring", cx: this.cx, cy: this.cy, r: r * this.scale });
       // Label each ring on the lower-right diagonal, away from the axes where vehicles cluster.
       const d = r * this.scale * Math.SQRT1_2;
@@ -276,6 +359,37 @@ export class FleetMap {
       const [e, n] = this.toEnu(target.lat, target.lon);
       this.el("circle", { class: "target", cx: X(e), cy: Y(n), r: 9 });
       this.text(X(e) + 12, Y(n) + 14, `goto ${target.vehicle}`, INK.accent);
+    }
+  }
+
+  private renderTiles(w: number, h: number): void {
+    const keep = new Set<string>();
+    this.svg.classList.toggle("on-tiles", this.tiles !== null);
+    if (this.tiles) {
+      const nw = this.fromEnu(-this.cx / this.scale, this.cy / this.scale);
+      const se = this.fromEnu((w - this.cx) / this.scale, (this.cy - h) / this.scale);
+      for (const t of tilesFor({ north: nw.lat, west: nw.lon, south: se.lat, east: se.lon, pxPerM: this.scale })) {
+        const href = this.tiles.get(t.key);
+        if (href === null) continue;
+        keep.add(t.key);
+        let img = this.tileImages.get(t.key);
+        if (!img) {
+          img = document.createElementNS(SVG, "image");
+          img.setAttribute("preserveAspectRatio", "none");
+          this.tileImages.set(t.key, img);
+          this.tileLayer.appendChild(img);
+        }
+        const [e0, n0] = this.toEnu(t.north, t.west);
+        const [e1, n1] = this.toEnu(t.south, t.east);
+        if (img.getAttribute("href") !== href) img.setAttribute("href", href);
+        const place = { x: this.cx + e0 * this.scale, y: this.cy - n0 * this.scale, width: (e1 - e0) * this.scale + 0.5, height: (n0 - n1) * this.scale + 0.5 };
+        for (const [k, v] of Object.entries(place)) if (img.getAttribute(k) !== v.toFixed(1)) img.setAttribute(k, v.toFixed(1));
+      }
+    }
+    for (const [key, img] of this.tileImages) {
+      if (keep.has(key)) continue;
+      img.remove();
+      this.tileImages.delete(key);
     }
   }
 

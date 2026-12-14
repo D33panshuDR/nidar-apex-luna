@@ -42,6 +42,9 @@ class IVehicle {
   virtual CommandId return_to_launch(CommandContext ctx, Done done) = 0;
   virtual CommandId land(CommandContext ctx, Done done) = 0;
   virtual CommandId set_servo(uint8_t channel, uint16_t pwm, CommandContext ctx, Done done) = 0;
+  /// Move home (RTL and failsafe destination) horizontally. Keeps the home altitude; without a home yet, uses the
+  /// vehicle's own altitude, which is only right on the ground: kConflict if it is armed then.
+  virtual CommandId set_home(double lat_deg, double lon_deg, CommandContext ctx, Done done) = 0;
   // Dev: raw COMMAND_LONG through the same reliable path.
   virtual CommandId command_long(CommandRequest req, CommandCallback cb) = 0;
   virtual void get_param(std::string name, ParamCallback cb) = 0;
@@ -85,6 +88,7 @@ class ArduCopterVehicle final : public IVehicle {
   CommandId return_to_launch(CommandContext ctx, Done done) override;
   CommandId land(CommandContext ctx, Done done) override;
   CommandId set_servo(uint8_t channel, uint16_t pwm, CommandContext ctx, Done done) override;
+  CommandId set_home(double lat_deg, double lon_deg, CommandContext ctx, Done done) override;
   CommandId command_long(CommandRequest req, CommandCallback cb) override;
   void get_param(std::string name, ParamCallback cb) override;
   void set_param(std::string name, float value, std::string actor, ParamCallback cb) override;

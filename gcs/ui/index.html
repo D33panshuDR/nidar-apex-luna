@@ -40,6 +40,8 @@
             Map <span class="muted" id="map-hint">select a vehicle, then click the map to set a goto target</span>
             <div class="spacer"></div>
             <button class="btn tiny" id="fence-edit" title="Draw, paste or walk the corners of the geofence">Edit fence</button>
+            <button class="btn tiny hidden" id="map-fit" title="Show every drone and the fence again">Fit</button>
+            <label class="muted small" title="OpenStreetMap background. Areas you have looked at stay available without internet."><input type="checkbox" id="map-tiles" checked /> map</label>
             <label class="muted small"><input type="checkbox" id="trails" checked /> trails</label>
             <label class="muted small" title="Link quality where the drones have been"><input type="checkbox" id="signal" /> signal</label>
           </div>
@@ -65,7 +67,14 @@
             <button class="btn tiny" id="fence-cancel">Cancel</button>
             <button class="btn tiny primary" id="fence-apply">Apply fence</button>
           </div>
-          <svg id="map" role="img" aria-label="Fleet map"></svg>
+          <div id="map-box">
+            <svg id="map" role="img" aria-label="Fleet map"></svg>
+            <div id="map-info">
+              <span id="map-offline" class="hidden">no internet: saved map areas only</span>
+              <span id="map-credit" title="openstreetmap.org/copyright">© OpenStreetMap contributors</span>
+              <span id="map-coords"></span>
+            </div>
+          </div>
         </div>
         <div class="card" id="fleet-card">
           <div class="card-title">

@@ -8,9 +8,10 @@ import { api, describeError, MODULE_HEALTH, type Ack, type Board, type Connectio
   type MissionInfo, ROUTE_END, type Route, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
 import { FenceEditor } from "./fence";
-import { FleetMap, type MapTarget } from "./map";
+import { distanceM, FleetMap, type MapTarget } from "./map";
 import { ConsoleView } from "./console";
 import { ParamsView } from "./params";
+import { openTileDisk, TileStore } from "./tiles";
 import { LIMITS, mergeSamples, type SignalMetric, type SignalSample } from "./signal";
 import { StreamsView } from "./streams";
 
@@ -65,7 +66,9 @@ const map = new FleetMap($("#map") as unknown as SVGSVGElement, (id) => select(i
   target = { vehicle: selected, lat: p.lat, lon: p.lon };
   fillGoto();
   renderMap();
-}, (tid) => { selectedTarget = tid; renderMission(); renderMap(); }, (i) => fenceEditor.remove(i));
+}, (tid) => { selectedTarget = tid; renderMission(); renderMap(); }, (i) => fenceEditor.remove(i),
+(p) => { $("#map-coords").textContent = p ? `${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}` : ""; },
+(manual) => $("#map-fit").classList.toggle("hidden", !manual));
 
 // ------------------------------------------------------------------------------------------ modal
 function ask(message: string, input?: { value: string; placeholder?: string }): Promise<string | null> {
@@ -377,6 +380,13 @@ async function removeDrone(id: string) {
   await send(`remove ${id}`, () => api.removeVehicle(id, armed), false);
 }
 
+async function setHome(id: string, lat: number, lon: number) {
+  const v = vehicles.get(id);
+  const away = v?.lat_deg ? `, ${distanceM(v.lat_deg, v.lon_deg, lat, lon).toFixed(0)} m from the drone` : "";
+  if ((await ask(`Move ${id}'s home to ${lat.toFixed(7)}, ${lon.toFixed(7)}${away}? RTL and the failsafes will fly there and land.`)) === null) return;
+  await send(`${id} set home`, () => api.setHome(id, lat, lon, true));
+}
+
 async function changeSysid(id: string) {
   const now = vehicles.get(id)?.sysid;
   const f = await askForm(`Change ${id}'s MAVLink ID (now ${now ?? "?"})`, [
@@ -538,6 +548,17 @@ function buildPanel(v: Telemetry) {
       }, "btn primary"),
       ...(mission?.dev ? [h("label", { cls: "small muted" }, bypass, " bypass fence/deconfliction")] : []),
       button("Clear target", () => { target = null; renderMap(); }, "btn tiny")),
+    h("div", { cls: "row" }, "Home",
+      button("Set to target", () => {
+        const la = Number(lat.value), lo = Number(lon.value);
+        if (!la || !lo) { toast("Click the map, or type lat/lon above, where home should be.", "bad"); return; }
+        void setHome(id, la, lo);
+      }),
+      button("Set to drone", () => {
+        const v = vehicles.get(id);
+        if (!v || !v.connected || v.gps_fix < 3 || !v.lat_deg) { toast(`${id} has no GPS position.`, "bad"); return; }
+        void setHome(id, v.lat_deg, v.lon_deg);
+      })),
     h("div", { cls: "row" }, "Servo ch", ch, "pwm", pwm,
       button("Set servo", () => vehicleCmd(`${id} servo ${ch.value}=${pwm.value}`,
         { kind: "servo", vehicle: id, channel: Number(ch.value), pwm: Number(pwm.value) }, true))),
@@ -641,6 +662,32 @@ function updatePanel() {
 function renderMap() {
   map.render(order.map((id) => vehicles.get(id)!), selected, target, { targets: board.targets, tasks: board.tasks, routes }, selectedTarget);
 }
+const tiles = new TileStore({
+  disk: openTileDisk(),
+  load: async (url) => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.arrayBuffer();
+  },
+  now: Date.now,
+  open: (png) => URL.createObjectURL(new Blob([png], { type: "image/png" })),
+  close: (href) => URL.revokeObjectURL(href),
+  changed: () => {
+    $("#map-offline").classList.toggle("hidden", !tiles.offline);
+    renderMap();
+  },
+  warn: (msg) => void api.log("error", msg),
+});
+const tilesOn = $<HTMLInputElement>("#map-tiles");
+function showTiles() {
+  map.tiles = tilesOn.checked ? tiles : null;
+  $("#map-credit").classList.toggle("hidden", !tilesOn.checked);
+  renderMap();
+}
+tilesOn.addEventListener("change", showTiles);
+showTiles();
+$("#map-fit").addEventListener("click", () => map.fit());
+
 // ------------------------------------------------------------------------------------------ geofence
 const fenceEditor = new FenceEditor($("#fence-bar"), {
   changed: () => {
@@ -672,8 +719,8 @@ const fenceEditor = new FenceEditor($("#fence-bar"), {
   error: (msg) => toast(msg, "bad"),
 });
 $("#fence-edit").addEventListener("click", () => fenceEditor.start(map.fenceIsNear() ? map.fence : { polygon: [], max_alt_m: map.fence?.max_alt_m ?? 60 }));
-$("#fence-in").addEventListener("click", () => { map.editRadiusM = Math.max(30, map.editRadiusM / 1.5); renderMap(); });
-$("#fence-out").addEventListener("click", () => { map.editRadiusM = Math.min(2000, map.editRadiusM * 1.5); renderMap(); });
+$("#fence-in").addEventListener("click", () => map.zoom(1 / 1.5));
+$("#fence-out").addEventListener("click", () => map.zoom(1.5));
 
 async function loadFence() {
   try {

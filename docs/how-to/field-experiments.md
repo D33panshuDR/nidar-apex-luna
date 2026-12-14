@@ -174,6 +174,14 @@ pixi run ui
 - **Profile:** `competition` asks for confirmation before interventions (arm, takeoff, goto…) and turns off the developer tools. Use `dev` only on the bench.
 - **Logs:** `rs_core` writes everything for the session to `runs/<time>-competition/`: `core.jsonl`, `events.db`, `signal.csv` (link quality by position), one tlog per drone, and the fleet as changed at runtime (`fleet.yaml`).
 
+### Get the map ready while you have internet
+
+The map background comes from OpenStreetMap. The UI saves every part you look at, and shows the saved parts when there is no internet. **Before you leave for the field**, start the GCS with a drone (or a geofence draft) at the site, and look at the whole area at the zoom levels you will use.
+
+- Scroll to zoom, drag to move. *Fit* shows every drone and the fence again.
+- The bottom right corner shows the coordinates under the cursor.
+- Tiles are requested from `tile.openstreetmap.org`, which therefore sees which area you view. Untick *map* to make no requests.
+
 ## 4. Pre-flight checks (every sortie)
 
 Do these in the UI with the drones powered on the pad and the propellers off.
@@ -196,6 +204,19 @@ The same from a terminal:
 ```bash
 pixi run rsctl -y fence set --alt 45 --save -- <lat>,<lon> <lat>,<lon> <lat>,<lon>
 ```
+
+### Set the home position
+
+Home is where RTL and the failsafes fly to and land. ArduPilot sets it where the drone is armed. To choose another place, select the drone, then:
+
+- click the map (or type coordinates in the *Goto* fields) and press *Home: Set to target*; or
+- press *Home: Set to drone* to use the drone's position.
+
+From a terminal: `pixi run rsctl -y home D1 <lat> <lon>`.
+
+- It must be inside the geofence. Keep the homes of several drones apart: they land there.
+- Only the place changes; the home altitude stays. Choose a spot level with the take-off point.
+- It also works in flight. It survives arming, but not a restart of the autopilot.
 
 ### Run the checklist
 

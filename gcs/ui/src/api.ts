@@ -120,6 +120,8 @@ export const api = {
   dev: (cmd: DevCmd) => invoke<Ack>("dev_command", { cmd }),
   getParam: (vehicle: string, name: string) =>
     invoke<{ ok: boolean; name: string; value: number; error?: ErrorInfo | null }>("get_param", { vehicle, name }),
+  /** Move a drone's home, where RTL and its failsafes go; the home altitude stays. */
+  setHome: (vehicle: string, lat: number, lon: number, confirmed: boolean) => invoke<Ack>("set_home", { vehicle, lat, lon, confirmed }),
   /** Read every parameter of a disarmed drone into the core; follow it with listParams. */
   fetchParams: (vehicle: string) => invoke<Ack>("fetch_params", { vehicle }),
   listParams: (vehicle: string, withValues: boolean) => invoke<ParamList>("list_params", { vehicle, withValues }),

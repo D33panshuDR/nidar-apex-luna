@@ -196,6 +196,46 @@ TEST_F(VehicleTest, DisarmInAirNeedsForce) {
   EXPECT_TRUE(ap.armed);
 }
 
+TEST_F(VehicleTest, SetHomeKeepsTheHomeAltitudeAndTheFullPrecision) {
+  connect();
+  mavlink_message_t m;
+  const float q[4] = {};
+  mavlink_msg_home_position_pack(11, 1, &m, -353632620, 1491652370, 584000, 0, 0, 0, q, 0, 0, 0, 0);
+  pipe.deliver(m);
+
+  v->set_home(-35.3630001, 149.1650003, {}, rec());
+  sched.advance(1s);
+
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_TRUE(results[0]);
+  const auto sent = pipe.sent_of(MAVLINK_MSG_ID_COMMAND_INT);
+  ASSERT_EQ(sent.size(), 1u);
+  mavlink_command_int_t c;
+  mavlink_msg_command_int_decode(&sent[0], &c);
+  EXPECT_EQ(c.command, MAV_CMD_DO_SET_HOME);
+  EXPECT_EQ(c.frame, MAV_FRAME_GLOBAL);
+  EXPECT_EQ(c.x, -353630001);
+  EXPECT_EQ(c.y, 1491650003);
+  EXPECT_FLOAT_EQ(c.z, 584.F);
+  EXPECT_FLOAT_EQ(c.param1, 0.F);
+}
+
+TEST_F(VehicleTest, SetHomeRefusesWhatArduPilotWouldMisread) {
+  connect();
+  v->set_home(0, 0, {}, rec());
+  v->set_home(std::nan(""), 149.0, {}, rec());
+  v->set_home(91, 149.0, {}, rec());
+  v->takeoff(10, {}, rec());
+  sched.advance(2s);
+  v->set_home(-35.3630001, 149.1650003, {}, rec());  // flying, and no home altitude was ever received
+  sched.advance(1s);
+
+  ASSERT_EQ(results.size(), 5u);
+  for (int i : {0, 1, 2}) EXPECT_EQ(results[static_cast<size_t>(i)].error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(results[4].error().code, ErrorCode::kConflict);
+  EXPECT_TRUE(pipe.sent_of(MAVLINK_MSG_ID_COMMAND_INT).empty());
+}
+
 TEST_F(VehicleTest, ServoValidation) {
   connect();
   v->set_servo(9, 1900, {}, rec());

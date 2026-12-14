@@ -68,6 +68,19 @@ TEST_F(CommanderTest, GotoGuardsFenceAndDeconfliction) {
   EXPECT_TRUE(cmd->goto_position("D1", -35.30, 149.165, 20, true, a));
 }
 
+TEST_F(CommanderTest, SetHomeIsForOneVehicleInsideTheFenceAndNeedsConfirmation) {
+  const Actor yes{"op", "", true};
+  EXPECT_EQ(cmd->set_home("D1", -35.30, 149.165, yes).error().code, ErrorCode::kOutsideFence);
+  EXPECT_EQ(cmd->set_home("all", -35.3632, 149.1652, yes).error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(cmd->set_home("D1", -35.3632, 149.1652, {"op", "", false}).error().code, ErrorCode::kRejectedByPolicy);
+  EXPECT_TRUE(d1->calls.empty());
+
+  d1->fly(20);
+  ASSERT_TRUE(cmd->set_home("D1", -35.3632, 149.1652, yes));
+  ASSERT_EQ(d1->homes.size(), 1u);
+  EXPECT_DOUBLE_EQ(d1->homes[0].lon_deg, 149.1652);
+}
+
 TEST_F(CommanderTest, AbortAndRecallChangeMissionStateAndEmitEvents) {
   ASSERT_TRUE(cmd->abort(false, {}));
   EXPECT_EQ(cmd->mission_state(), MissionState::kAbortedHold);

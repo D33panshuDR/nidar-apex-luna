@@ -131,6 +131,11 @@ class Gcs:
                              vehicle.GotoRequest(vehicle=self._ref(v), target=tgt, bypass_checks=bypass,
                                                  confirmed=self.confirmed), wait, wait_s)
 
+    def set_home(self, v: str, lat: float, lon: float, wait: bool = False, wait_s: float = 15):
+        """Move one vehicle's home, where RTL and its failsafes go; the home altitude stays."""
+        return self._command(f"home {v}", self.vehicle.SetHome,
+                             vehicle.SetHomeRequest(vehicle=self._ref(v), lat_deg=lat, lon_deg=lon, confirmed=self.confirmed), wait, wait_s)
+
     def hold(self, v: str = "all", wait: bool = False, wait_s: float = 15):
         return self._command(f"hold {v}", self.vehicle.Hold, vehicle.SimpleVehicleRequest(vehicle=self._ref(v)), wait, wait_s)
 

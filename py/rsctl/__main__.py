@@ -110,6 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
     a = wait_opt(sub.add_parser("goto")); a.add_argument("vehicle")
     a.add_argument("lat", type=float); a.add_argument("lon", type=float); a.add_argument("alt", type=float)
     a.add_argument("--bypass", action="store_true", help="skip fence/deconfliction (dev profile only)")
+    a = wait_opt(sub.add_parser("home", help="move a drone's home (RTL and failsafe destination)")); a.add_argument("vehicle")
+    a.add_argument("lat", type=float); a.add_argument("lon", type=float)
     for name in ("hold", "rtl", "land"):
         a = wait_opt(sub.add_parser(name)); a.add_argument("vehicle", nargs="?", default="all")
     a = wait_opt(sub.add_parser("servo")); a.add_argument("vehicle"); a.add_argument("channel", type=int); a.add_argument("pwm", type=int)
@@ -240,6 +242,8 @@ def run(args) -> int:
         _print_ack(g.takeoff(args.vehicle, args.alt, wait=args.wait), args.json)
     elif c == "goto":
         _print_ack(g.goto(args.vehicle, args.lat, args.lon, args.alt, args.bypass, wait=args.wait), args.json)
+    elif c == "home":
+        _print_ack(g.set_home(args.vehicle, args.lat, args.lon, wait=args.wait), args.json)
     elif c in ("hold", "rtl", "land"):
         _print_ack(getattr(g, c)(args.vehicle, wait=args.wait), args.json)
     elif c == "servo":

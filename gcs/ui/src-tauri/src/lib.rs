@@ -293,6 +293,16 @@ async fn get_param(core: CoreState<'_>, vehicle: String, name: String) -> Result
     Ok(json!({ "ok": p.ok, "name": p.name, "value": p.value, "error": p.error.as_ref().map(error_json) }))
 }
 
+/// Moves one drone's home (RTL and failsafe destination); its altitude stays.
+#[tauri::command]
+async fn set_home(core: CoreState<'_>, vehicle: String, lat: f64, lon: f64, confirmed: bool) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = VehicleServiceClient::new(core.channel().await?);
+    let msg = pb::SetHomeRequest { vehicle: vref(&vehicle), lat_deg: lat, lon_deg: lon, confirmed };
+    let ack = c.set_home(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    Ok(ack_json(ack, &corr))
+}
+
 // ---- parameter editor
 /// Reads every parameter of one drone into the core; the outcome arrives as an event.
 #[tauri::command]
@@ -851,6 +861,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vehicle_command,
             get_param,
+            set_home,
             fetch_params,
             list_params,
             compare_params,

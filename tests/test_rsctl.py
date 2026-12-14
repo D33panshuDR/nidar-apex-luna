@@ -64,6 +64,18 @@ def test_preflight_exit_code_tells_scripts_not_to_fly(monkeypatch, capsys, resul
     assert "why" in capsys.readouterr().out
 
 
+def test_home_is_sent_at_full_precision(monkeypatch):
+    from rs.v1 import common_pb2
+
+    sent = []
+    monkeypatch.setattr("rsctl.client.Gcs._command", lambda self, what, call, req, wait, wait_s: sent.append(req) or common_pb2.CommandAck(accepted=True))
+
+    assert main(["-y", "home", "D1", "23.2917001", "77.2735003"]) == 0
+
+    r = sent[0]
+    assert (r.vehicle.vehicle, r.lat_deg, r.lon_deg, r.confirmed) == ("D1", 23.2917001, 77.2735003, True)
+
+
 def test_param_sysid_and_signal_arguments():
     p = build_parser()
     a = p.parse_args(["param", "diff", "D1", "preset:scout-good"])

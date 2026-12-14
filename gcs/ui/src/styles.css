@@ -101,7 +101,13 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .card-title { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 650; margin-bottom: 8px; min-height: 22px; }
 .card-title .muted { font-weight: 400; font-size: 12px; }
 #map-wrap { flex: 1.25; display: flex; flex-direction: column; padding-bottom: 0; }
-#map { flex: 1; width: calc(100% + 24px); margin: 0 -12px; background: var(--sunken); border-top: 1px solid var(--line); cursor: crosshair; }
+#map-box { flex: 1; min-height: 0; margin: 0 -12px; position: relative; border-top: 1px solid var(--line); }
+#map { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--sunken); cursor: crosshair; touch-action: none; user-select: none; }
+#map-info { position: absolute; right: 0; bottom: 0; display: flex; gap: 12px; padding: 2px 8px; background: rgba(10, 12, 14, .8); color: var(--muted); font-size: 11px; pointer-events: none; }
+#map-credit { pointer-events: auto; }
+#map-offline { color: var(--warn); }
+#map-coords { color: var(--text); font-family: var(--mono); }
+#map-coords:empty { display: none; }
 #fleet-card { flex: 1; display: flex; flex-direction: column; }
 .table-wrap { overflow: auto; flex: 1; }
 
@@ -181,9 +187,13 @@ pre.yaml { max-height: 50vh; }
 
 /* ------------------------------------------------------------------ map (colors not set here live in map.ts) */
 svg text { font-family: var(--mono); font-size: 11px; fill: var(--text); pointer-events: none; paint-order: stroke; stroke: var(--sunken); stroke-width: 3px; stroke-linejoin: round; }
+svg .tiles { opacity: .62; pointer-events: none; }  /* dimmed, so markers and status colours stay readable */
 svg .ring { fill: none; stroke: #1c2125; }
 svg .axis { stroke: #22272c; }
 svg .home { fill: none; stroke-width: 1.2; }
+svg.on-tiles .ring, svg.on-tiles .axis { stroke: var(--sunken); opacity: .3; }
+svg.on-tiles .home { fill: var(--sunken); stroke-width: 2.5; }
+svg.on-tiles .target { stroke-width: 3; }
 svg .fence { fill: rgba(111, 159, 216, .05); stroke: #6f9fd8; stroke-width: 1.4; stroke-dasharray: 8 4; pointer-events: none; }
 svg text.fence-far { fill: #ff8a80; font-weight: 700; }
 svg .fence.draft { stroke: var(--warn); fill: rgba(229, 163, 59, .07); }
