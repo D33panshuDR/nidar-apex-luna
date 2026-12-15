@@ -41,10 +41,9 @@ deconfliction:
   airborne_alt_m: 1.0
 
 geofence:
-  max_alt_m: 60.0
-  # ~400 m x 400 m around the SITL pad; replaced by the mission boundary from P4 on.
+  max_alt_m: 30
   polygon:
-    - {lat: -35.361462, lon: 149.163037}
-    - {lat: -35.361462, lon: 149.167437}
-    - {lat: -35.365062, lon: 149.167437}
-    - {lat: -35.365062, lon: 149.163037}
+    - {lat: 23.2926513, lon: 77.2727583}
+    - {lat: 23.2927854, lon: 77.2743567}
+    - {lat: 23.2913709, lon: 77.2747143}
+    - {lat: 23.2911697, lon: 77.2732692}

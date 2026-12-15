@@ -273,6 +273,21 @@ Do not skip a stage. Move on only when the stage passes, and write down the run 
 | **6. Virtual casualty, manual dispatch** | Put a marker on the ground and set its coordinates as `survey.sim_targets` in `config-mysite/air.yaml` on the scout. Fly the scout over it at its band. When the target turns `CONFIRMED`, press *Dispatch*. | The target is reported, confirmed, tasked and delivered. The kit lands 2.5 m or more from the marker. |
 | **7. Virtual casualty, automatic dispatch** | Same as stage 6, with *auto dispatch* ticked **before** the scout launches. | Same result, with no operator action between the report and the release. |
 
+### Fly a route of several waypoints
+
+A route makes one drone fly through several points in order. `rs_core` sends one goto per waypoint and the next when the drone is within 2 m.
+
+1. Take off; the drone must be armed in GUIDED.
+2. Select it and press *Plan route* under *Route*.
+3. Click the map for each waypoint. The map stops moving while you add them; *Fit* shows them all. Click a waypoint to remove it.
+4. In the list, change any latitude, longitude, altitude (metres above home) or hold time (seconds to wait there). ↑ and ↓ change the order. *Paste…* takes one `lat, lon[, alt[, hold]]` per line, and *Add Goto point* adds the point typed in the Goto fields.
+5. Choose what happens after the last waypoint (*hold*, *RTL* or *land*) and press *Start route*.
+
+- Every waypoint must be inside the geofence, or the whole route is refused.
+- *Pause* and *Cancel route* appear under *Route*. Any goto, hold, RTL, land or mode change from the GCS also ends the route.
+- Each drone keeps its own plan until you start or discard it.
+- From a terminal: `pixi run rsctl -y route start D1 --end rtl -- <lat>,<lon> <lat>,<lon>,<alt>,<hold>`.
+
 ### Read the signal map
 
 The map colours every place a drone has been by Wi-Fi level, packet loss or round trip. A white outline marks where the link went down, at the last position received.

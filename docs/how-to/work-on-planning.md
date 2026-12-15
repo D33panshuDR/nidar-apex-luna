@@ -12,6 +12,8 @@ rs_planning (Python, GCS laptop)                     rs_core (C++)              
                                                     ◀── Route* events, ListRoutes
 ```
 
+The operator UI (the vehicle panel's *Plan route*) and `rsctl route start` send the same `FollowRoute` request with waypoints chosen by hand.
+
 - **Planners** are pure Python functions: geometry and fleet in, a list of `Route` out. They do no I/O, so they are tested without a core or a simulator.
 - **`rs_core` flies the route** (`RouteRunner`). It sends one GUIDED goto per waypoint. When the drone is within `acceptance_m` horizontally (default 2 m) and within `max(1.5 m, acceptance_m)` vertically, and has waited the waypoint's `hold_s`, it sends the next leg. After the last waypoint it does `on_end`: hold, RTL or land.
 - **A route stops (`ABORTED`) when:**

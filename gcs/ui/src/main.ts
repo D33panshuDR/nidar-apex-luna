@@ -5,12 +5,13 @@
 //  * all text from the core or the vehicles goes in via textContent, never innerHTML.
 import { listen } from "@tauri-apps/api/event";
 import { api, describeError, MODULE_HEALTH, type Ack, type Board, type ConnectionInfo, type DeliveryTask,
-  type MissionInfo, ROUTE_END, type Route, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
+  type MissionInfo, ROUTE_END, type Route, type RouteWaypoint, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
 import { FenceEditor } from "./fence";
 import { distanceM, FleetMap, type MapTarget } from "./map";
 import { ConsoleView } from "./console";
 import { ParamsView } from "./params";
+import { moveWaypoint, parseWaypoints, routeLengthM, routeProblems, waypointsText } from "./route-plan";
 import { openTileDisk, TileStore } from "./tiles";
 import { LIMITS, mergeSamples, type SignalMetric, type SignalSample } from "./signal";
 import { StreamsView } from "./streams";
@@ -59,6 +60,11 @@ const map = new FleetMap($("#map") as unknown as SVGSVGElement, (id) => select(i
     void groupGoto(p.lat, p.lon);
     return;
   }
+  if (selected && routeDrafts.has(selected)) {
+    map.holdView();
+    setPlan(selected, [...plan(selected), { lat_deg: p.lat, lon_deg: p.lon, alt_rel_m: planAlt(selected), hold_s: 0 }]);
+    return;
+  }
   if (!selected) {
     toast("Select a vehicle first, then click the map to set its goto target.", "bad");
     return;
@@ -68,7 +74,8 @@ const map = new FleetMap($("#map") as unknown as SVGSVGElement, (id) => select(i
   renderMap();
 }, (tid) => { selectedTarget = tid; renderMission(); renderMap(); }, (i) => fenceEditor.remove(i),
 (p) => { $("#map-coords").textContent = p ? `${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}` : ""; },
-(manual) => $("#map-fit").classList.toggle("hidden", !manual));
+(manual) => $("#map-fit").classList.toggle("hidden", !manual),
+(i) => { if (selected) setPlan(selected, plan(selected).filter((_, j) => j !== i)); });
 
 // ------------------------------------------------------------------------------------------ modal
 function ask(message: string, input?: { value: string; placeholder?: string }): Promise<string | null> {
@@ -441,6 +448,7 @@ function select(id: string) {
   selected = id;
   $("#sel-name").textContent = id;
   buildPanel(vehicles.get(id)!);
+  showMapHint();
   renderTable();
   renderMap();
 }
@@ -580,6 +588,7 @@ function buildPanel(v: Telemetry) {
       }, "btn tiny")),
     h("h4", { cls: "sub-h", textContent: "Route" }),
     routeBox,
+    planBox,
     h("h4", { cls: "sub-h", textContent: "Connection" }),
     h("div", { cls: "row" }, button("Diagnose link", () => void runDiag()),
       button("Change sysid…", () => void changeSysid(id)),
@@ -589,9 +598,10 @@ function buildPanel(v: Telemetry) {
   fillGoto();
   updatePanel();
   renderRouteBox();
+  renderPlan();
 }
 
-// Routes are planned and started by rs_planning (or rsctl route start); the panel shows the selected drone's
+// Routes come from the planner below, rs_planning or `rsctl route start`; the panel shows the selected drone's
 // running route and offers the controls. Pause and cancel are safety actions: no confirmation.
 function liveRoute(vehicle: string | null): Route | undefined {
   return routes.find((r) => r.vehicle === vehicle && (r.state === "ACTIVE" || r.state === "PAUSED"));
@@ -603,7 +613,7 @@ function renderRouteBox() {
     const last = [...routes].filter((x) => x.vehicle === selected).sort((a, b) => b.route_id - a.route_id)[0];
     routeBox.replaceChildren(h("div", { cls: "muted small", textContent: last
       ? `no route running · last: route ${last.route_id} ${last.state.toLowerCase()} (${last.reason})`
-      : "no route · start one with: pixi run plan coverage … --send" }));
+      : "no route running" }));
     return;
   }
   const id = r.route_id;
@@ -621,6 +631,112 @@ function updateRouteBox() {
   const dist = r.distance_to_next_m >= 0 ? ` · ${r.distance_to_next_m.toFixed(0)} m to next` : "";
   routeLine.textContent = `route ${r.route_id} ${r.state.toLowerCase()} · waypoint ${Math.min(r.current + 1, r.waypoints.length)}` +
     `/${r.waypoints.length}${dist} · then ${ROUTE_END[r.on_end] ?? "?"}${r.source ? ` · ${r.source}` : ""}`;
+}
+
+// ------------------------------------------------------------------------------------------ route planner
+// One draft per drone, kept while other drones are selected. Map clicks add waypoints to the selected drone's
+// draft; rs_core checks the route again (geofence, armed in GUIDED) when it starts.
+const routeDrafts = new Map<string, RouteWaypoint[]>();
+const planAlts = new Map<string, number>();
+const planEnds = new Map<string, number>();
+const planBox = h("div", { cls: "route-box" });
+
+const plan = (id: string): RouteWaypoint[] => routeDrafts.get(id) ?? [];
+const planAlt = (id: string): number => planAlts.get(id) ?? (vehicles.get(id)?.band_m || 10);
+
+function setPlan(id: string, w: RouteWaypoint[] | null) {
+  if (w) routeDrafts.set(id, w);
+  else routeDrafts.delete(id);
+  if (id === selected) renderPlan();
+  showMapHint();
+  renderMap();
+}
+
+function showMapHint() {
+  $("#map-hint").textContent = fenceEditor.draft ? "click to add a corner, click a corner to remove it"
+    : selected && routeDrafts.has(selected) ? `click to add a waypoint for ${selected}, click a waypoint to remove it`
+      : MAP_HINT;
+}
+
+function renderPlan() {
+  const id = selected;
+  if (!id) return;
+  if (!routeDrafts.has(id)) {
+    planBox.replaceChildren(h("div", { cls: "row" }, button("Plan route", () => setPlan(id, [])),
+      h("span", { cls: "muted small", textContent: "several waypoints, flown in order" })));
+    return;
+  }
+  const w = plan(id);
+  const v = vehicles.get(id);
+  const edit = (i: number, key: keyof RouteWaypoint, input: HTMLInputElement) => input.addEventListener("change", () =>
+    setPlan(id, w.map((p, j) => (j === i ? { ...p, [key]: Number(input.value) } : p))));
+  const list = h("div", { cls: "plan-list" }, ...["#", "lat", "lon", "alt m", "hold s", ""].map((t) => h("span", { cls: "muted", textContent: t })));
+  w.forEach((p, i) => {
+    const la = num(p.lat_deg, "any"), lo = num(p.lon_deg, "any"), al = num(p.alt_rel_m, "0.5"), hd = num(p.hold_s, "1");
+    la.value = p.lat_deg.toFixed(7);
+    lo.value = p.lon_deg.toFixed(7);
+    edit(i, "lat_deg", la); edit(i, "lon_deg", lo); edit(i, "alt_rel_m", al); edit(i, "hold_s", hd);
+    list.append(h("span", { cls: "muted", textContent: String(i + 1) }), la, lo, al, hd, h("span", { cls: "row" },
+      button("↑", () => setPlan(id, moveWaypoint(w, i, -1)), "btn tiny"),
+      button("↓", () => setPlan(id, moveWaypoint(w, i, 1)), "btn tiny"),
+      button("×", () => setPlan(id, w.filter((_, j) => j !== i)), "btn tiny")));
+  });
+  const alt = num(planAlt(id), "0.5", 56);
+  alt.addEventListener("change", () => planAlts.set(id, Number(alt.value)));
+  const end = h("select");
+  ROUTE_END.forEach((name, i) => end.append(h("option", { value: String(i), textContent: name })));
+  end.value = String(planEnds.get(id) ?? 0);
+  end.addEventListener("change", () => planEnds.set(id, Number(end.value)));
+  const from = v && v.lat_deg !== 0 ? { lat: v.lat_deg, lon: v.lon_deg } : undefined;
+  const problems = routeProblems(w);
+  planBox.replaceChildren(
+    h("div", { cls: "small", textContent: w.length
+      ? `planned: ${w.length} waypoint${w.length > 1 ? "s" : ""} · ${routeLengthM(w, from).toFixed(0)} m${from ? ` from ${id}` : ""}`
+      : "planned: none yet · click the map to add waypoints" }),
+    ...(w.length ? [list] : []),
+    ...(w.length && problems.length ? [h("div", { cls: "reasons", textContent: problems.join(" · ") })] : []),
+    h("div", { cls: "row" }, "new at", alt, "m · then", end),
+    h("div", { cls: "row" },
+      button("Start route", () => void startRoute(id), "btn primary"),
+      button("Add Goto point", () => {
+        const la = Number(gotoInputs?.lat.value), lo = Number(gotoInputs?.lon.value);
+        if (!la || !lo) { toast("Type lat/lon in the Goto fields first.", "bad"); return; }
+        setPlan(id, [...w, { lat_deg: la, lon_deg: lo, alt_rel_m: planAlt(id), hold_s: 0 }]);
+      }, "btn tiny"),
+      button("Paste…", () => void pastePlan(id), "btn tiny"),
+      h("div", { cls: "spacer" }),
+      button("Discard", () => setPlan(id, null), "btn tiny")));
+}
+
+async function pastePlan(id: string) {
+  const area = h("textarea", { value: waypointsText(plan(id)), placeholder: "23.2917000, 77.2735000, 12, 0", spellcheck: false });
+  const ok = await askForm(`${id} waypoints, one "lat, lon[, alt m[, hold s]]" per line, in flying order`, [], area);
+  if (!ok) return;
+  try {
+    setPlan(id, parseWaypoints(area.value, planAlt(id)));
+    map.fit();  // pasted points can be anywhere
+  }
+  catch (e) { toast(e instanceof Error ? e.message : String(e), "bad"); }
+}
+
+async function startRoute(id: string) {
+  const w = plan(id);
+  const problems = routeProblems(w);
+  if (problems.length) { toast(problems.join(" · "), "bad"); return; }
+  const v = vehicles.get(id);
+  if (!v?.armed || v.mode !== "GUIDED") { toast(`${id} must be flying in GUIDED: take off first.`, "bad"); return; }
+  const end = planEnds.get(id) ?? 0;
+  const old = liveRoute(id);
+  const len = routeLengthM(w, { lat: v.lat_deg, lon: v.lon_deg });
+  if ((await ask(`Fly ${id} through ${w.length} waypoint${w.length > 1 ? "s" : ""} (${len.toFixed(0)} m), then ${ROUTE_END[end]}?` +
+    `${old ? ` This replaces route ${old.route_id}.` : ""} Any goto, hold, RTL or land from the GCS ends the route.`)) === null) return;
+  const t = toast(`${id} route…`, "pending");
+  try {
+    const a = await api.followRoute(id, w, end, true);
+    if (!a.accepted) { settle(t, "bad", `${id} route: rejected`, describeError(a.error)); return; }
+    settle(t, "ok", `${id} route ${a.route_id ?? ""} started`);
+    setPlan(id, null);
+  } catch (e) { settle(t, "bad", `${id} route: failed`, String(e)); }
 }
 
 function moduleText(m: { health: number; uptime_s: number; age_s: number }): string {
@@ -660,6 +776,8 @@ function updatePanel() {
 
 // ------------------------------------------------------------------------------------------ map
 function renderMap() {
+  map.routeDraft = selected && routeDrafts.has(selected)
+    ? { vehicle: selected, points: plan(selected).map((p) => ({ lat: p.lat_deg, lon: p.lon_deg })) } : null;
   map.render(order.map((id) => vehicles.get(id)!), selected, target, { targets: board.targets, tasks: board.tasks, routes }, selectedTarget);
 }
 const tiles = new TileStore({
@@ -693,7 +811,7 @@ const fenceEditor = new FenceEditor($("#fence-bar"), {
   changed: () => {
     map.fenceDraft = fenceEditor.draft;
     $<HTMLButtonElement>("#fence-edit").disabled = fenceEditor.draft !== null;
-    $("#map-hint").textContent = fenceEditor.draft ? "click to add a corner, click a corner to remove it" : MAP_HINT;
+    showMapHint();
     renderMap();
   },
   editText: async (text) => {

@@ -218,6 +218,14 @@ svg .task-line { stroke: #a98be0; stroke-dasharray: 4 3; opacity: .7; }
 .route.done { opacity: .35; }
 .route.todo { stroke-dasharray: 6 4; opacity: .9; }
 .route-next { fill: none; stroke-width: 2; }
+svg .plan { fill: none; stroke-width: 2.5; stroke-dasharray: 5 4; }
+svg .wp { cursor: pointer; }
+svg .wp circle { fill: var(--sunken); stroke-width: 2; }
+svg .wp text { fill: var(--text); font-size: 10px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+.plan-list { display: grid; grid-template-columns: auto 1fr 1fr 52px 44px auto; gap: 3px 4px; align-items: center; font-size: 12px; }
+.plan-list input { width: 100%; min-width: 0; padding: 3px 4px; font-variant-numeric: tabular-nums; appearance: textfield; }
+.plan-list input::-webkit-inner-spin-button, .plan-list input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.plan-list .muted { text-align: right; }
 
 /* ------------------------------------------------------------------ console tab */
 #console-view { display: flex; flex-direction: column; gap: 10px; padding: 12px; height: calc(100% - 52px); background: var(--panel); }

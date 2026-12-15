@@ -54,6 +54,8 @@ export class FleetMap {
   fence: Geofence | null = null;
   /** Corners being edited (drawn instead of `fence`), or null. */
   fenceDraft: LatLon[] | null = null;
+  /** Waypoints being planned for one drone (not sent yet), or null. */
+  routeDraft: { vehicle: string; points: LatLon[] } | null = null;
   /** Smallest half-width of the fitted view in metres while editing. */
   private readonly editRadiusM = 150;
 
@@ -67,6 +69,8 @@ export class FleetMap {
     private onHover: (p: LatLon | null) => void = () => {},
     /** Whether the operator has moved the view away from the fitted one. */
     private onViewChanged: (manual: boolean) => void = () => {},
+    /** A planned waypoint was clicked (index into `routeDraft.points`). */
+    private onRouteWaypoint: (index: number) => void = () => {},
   ) {
     this.tileLayer.setAttribute("class", "tiles");
     let drag: { x: number; y: number; moved: boolean } | null = null;
@@ -103,6 +107,11 @@ export class FleetMap {
         this.onFenceCorner(Number(corner.getAttribute("data-i")));
         return;
       }
+      const wp = t.closest?.(".wp");
+      if (wp && !this.fenceDraft) {
+        this.onRouteWaypoint(Number(wp.getAttribute("data-i")));
+        return;
+      }
       const tgt = t.closest?.(".tgt");
       if (tgt && !this.fenceDraft) {
         this.onSelectTarget(Number(tgt.getAttribute("data-tid")));
@@ -132,6 +141,11 @@ export class FleetMap {
     this.view = v;
     this.onViewChanged(v !== null);
     this.redraw();
+  }
+
+  /** Stop fitting: keep the current view, so points do not move while the operator clicks them. */
+  holdView(): void {
+    if (!this.view && this.ref) this.setView({ ...this.centre(), radius: this.radius });
   }
 
   /** Show everything again. */
@@ -210,6 +224,7 @@ export class FleetMap {
       if (r.state !== "ACTIVE" && r.state !== "PAUSED") continue;
       for (const w of r.waypoints) pts.push(this.toEnu(w.lat_deg, w.lon_deg));
     }
+    for (const p of this.routeDraft?.points ?? []) pts.push(this.toEnu(p.lat, p.lon));
     // A fence kilometres away (wrong field) must not shrink the fleet to a dot: say where it is instead.
     const fence = (this.fenceDraft ?? this.fence?.polygon.map((v) => ({ lat: v.lat_deg, lon: v.lon_deg })) ?? [])
       .map((p) => this.toEnu(p.lat, p.lon));
@@ -353,6 +368,26 @@ export class FleetMap {
       hit.setAttribute("fill", "transparent");
       g.appendChild(hit);
       this.text(X(e) + 11, Y(n) - 6, `${v.callsign} ${v.alt_rel_m.toFixed(1)}m`, col);
+    }
+
+    // Planned route on top, so its points can be clicked: dashed from the drone, numbered in flying order.
+    if (this.routeDraft) {
+      const col = this.color(this.routeDraft.vehicle);
+      const v = byId.get(this.routeDraft.vehicle);
+      const from = v && v.lat_deg !== 0 ? [{ lat: v.lat_deg, lon: v.lon_deg }] : [];
+      const pts = [...from, ...this.routeDraft.points].map((p) => { const [e, n] = this.toEnu(p.lat, p.lon); return [X(e), Y(n)]; });
+      if (pts.length > 1) this.el("polyline", { class: "plan", stroke: col, points: pts.map(([x, y]) => `${x},${y}`).join(" ") });
+      pts.slice(from.length).forEach(([x, y], i) => {
+        const g = this.el("g", { class: "wp", "data-i": i, transform: `translate(${x},${y})` });
+        const c = document.createElementNS(SVG, "circle");
+        c.setAttribute("r", "8");
+        c.setAttribute("stroke", col);
+        g.appendChild(c);
+        const t = document.createElementNS(SVG, "text");
+        t.setAttribute("y", "3.5");
+        t.textContent = String(i + 1);
+        g.appendChild(t);
+      });
     }
 
     if (target) {

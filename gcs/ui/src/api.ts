@@ -159,6 +159,9 @@ export const api = {
   exportFleet: () => invoke<string>("export_fleet"),
   gotoGroup: (req: { vehicles: string; lat: number; lon: number; alt_m?: number; spacing_m?: number; confirmed?: boolean }) =>
     invoke<Ack>("goto_group", { req }),
+  /** Fly `waypoints` in order (rs_core checks them against the geofence); `on_end`: 0 hold, 1 RTL, 2 land. */
+  followRoute: (vehicle: string, waypoints: RouteWaypoint[], on_end: number, confirmed: boolean) =>
+    invoke<Ack & { route_id?: number }>("follow_route", { req: { vehicle, waypoints, on_end, confirmed } }),
   route: (kind: RouteCmdKind, route_id: number) => invoke<Ack>("route_command", { cmd: { kind, route_id } }),
   target: (cmd: TargetCmd) => invoke<Ack & { task_id?: number }>("target_command", { cmd }),
   /** Listen for one drone's video; each JPEG frame arrives on `onFrame`. Resolves to the UDP port. */

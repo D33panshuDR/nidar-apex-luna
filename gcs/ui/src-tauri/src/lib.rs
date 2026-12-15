@@ -734,7 +734,47 @@ struct RouteCmd {
     route_id: u32,
 }
 
-/// Route controls: "pause", "resume", "cancel". Routes are started by rs_planning or rsctl, not from the UI.
+#[derive(Deserialize)]
+struct RouteWaypoint {
+    lat_deg: f64,
+    lon_deg: f64,
+    alt_rel_m: f32,
+    hold_s: f32,
+}
+
+#[derive(Deserialize)]
+struct FollowRouteCmd {
+    vehicle: String,
+    waypoints: Vec<RouteWaypoint>,
+    on_end: i32,
+    confirmed: bool,
+}
+
+/// Start a route planned on the map. rs_core checks every waypoint (count, fields, geofence) and that the
+/// vehicle is armed in GUIDED; the answer carries `route_id`.
+#[tauri::command]
+async fn follow_route(core: CoreState<'_>, req: FollowRouteCmd) -> Result<Value, String> {
+    let corr = new_corr();
+    let mut c = RouteServiceClient::new(core.channel().await?);
+    let msg = pb::FollowRouteRequest {
+        vehicle: req.vehicle,
+        waypoints: req
+            .waypoints
+            .into_iter()
+            .map(|w| pb::Waypoint { lat_deg: w.lat_deg, lon_deg: w.lon_deg, alt_rel_m: w.alt_rel_m, hold_s: w.hold_s })
+            .collect(),
+        on_end: req.on_end,
+        source: "ui map".into(),
+        confirmed: req.confirmed,
+        ..Default::default()
+    };
+    let r = c.follow_route(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
+    let mut out = ack_json(r.ack.unwrap_or_default(), &corr);
+    out["route_id"] = json!(r.route_id);
+    Ok(out)
+}
+
+/// Route controls: "pause", "resume", "cancel". Routes are started with `follow_route`, rs_planning or rsctl.
 #[tauri::command]
 async fn route_command(core: CoreState<'_>, cmd: RouteCmd) -> Result<Value, String> {
     let corr = new_corr();
@@ -890,6 +930,7 @@ pub fn run() {
             goto_group,
             target_command,
             route_command,
+            follow_route,
             set_core_addr,
             core_addr,
             ui_log,

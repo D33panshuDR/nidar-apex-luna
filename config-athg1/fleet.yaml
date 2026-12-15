@@ -3,7 +3,7 @@
 mission_origin: {lat: 23.292272, lon: 77.274127, alt_amsl_m: 584.0}
 
 gcs:
-  sysid: 255
+  sysid: 254
   compid: 190
 
 # 12 ft x 12 ft pad as a 3 x 3 grid; row 0 = north row, col 0 = west column, cell (1,1) = centre (kept free).
