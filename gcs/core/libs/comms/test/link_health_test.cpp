@@ -32,6 +32,17 @@ TEST_F(LinkHealthTest, DownUntilHeardContinuouslyThenUpThenDownOnSilence) {
   EXPECT_EQ(h.evaluate(t + 3500ms), TransportState::kDown);
 }
 
+TEST_F(LinkHealthTest, LoraStaysUpThroughSilenceShorterThanItsOwnThreshold) {
+  pol.lora_link_down_after_s = 8.0;
+  LinkHealthMonitor h(pol, Transport::kLora, "lora");
+  uint8_t seq = 0;
+  TimePoint t = t0;
+  for (int i = 0; i < 25; ++i, t += 100ms) h.on_rx(t, msg(seq++));
+
+  EXPECT_EQ(h.evaluate(t + 5s), TransportState::kUp);
+  EXPECT_EQ(h.evaluate(t + 9s), TransportState::kDown);
+}
+
 TEST_F(LinkHealthTest, SequenceGapsGiveLossAndDegradedState) {
   LinkHealthMonitor h(pol, Transport::kIp, "udp");
   TimePoint t = t0;

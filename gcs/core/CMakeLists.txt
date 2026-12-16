@@ -62,7 +62,7 @@ endfunction()
 add_subdirectory(third_party/mavlink)
 add_subdirectory(proto)
 # Modules in dependency order; a module is skipped until it has a CMakeLists.txt (incremental bring-up).
-foreach(dir libs/common libs/mavlink libs/comms libs/vehicle libs/fleet libs/safety libs/persistence
+foreach(dir libs/common libs/mavlink libs/comms libs/lora libs/vehicle libs/fleet libs/safety libs/persistence
             libs/devtools libs/app libs/api apps/rs_core)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
     add_subdirectory(${dir})

@@ -8,12 +8,17 @@ namespace {
 double secs(Duration d) { return std::chrono::duration<double>(d).count(); }
 }  // namespace
 
+// LoRa frames arrive once per TDMA cycle (seconds apart), so the IP threshold would flap it.
+double LinkHealthMonitor::down_after_s() const {
+  return transport_ == Transport::kLora ? policy_.lora_link_down_after_s : policy_.link_down_after_s;
+}
+
 LinkHealthMonitor::LinkHealthMonitor(const CommsPolicy& policy, Transport transport, std::string adapter_name)
     : policy_(policy), transport_(transport), adapter_name_(std::move(adapter_name)) {}
 
 void LinkHealthMonitor::on_rx(TimePoint now, const mavlink_message_t& msg) {
   ++rx_msgs_;
-  if (!last_rx_ || secs(now - *last_rx_) > policy_.link_down_after_s) rx_since_ = now;
+  if (!last_rx_ || secs(now - *last_rx_) > down_after_s()) rx_since_ = now;
   last_rx_ = now;
 
   // 1 s buckets over the loss window.
@@ -53,7 +58,7 @@ std::optional<double> LinkHealthMonitor::rtt_ms() const {
 }
 
 UplinkState LinkHealthMonitor::uplink(TimePoint now) const {
-  if (!last_rx_ || secs(now - *last_rx_) > policy_.link_down_after_s) return UplinkState::kUnknown;
+  if (!last_rx_ || secs(now - *last_rx_) > down_after_s()) return UplinkState::kUnknown;
   if (last_reply_ && secs(now - *last_reply_) < policy_.uplink_timeout_s) return UplinkState::kOk;
   if (!probing_since_ || !rx_since_) return UplinkState::kUnknown;
   // Count only the time in which an answer was possible: we were asking and could hear the vehicle.
@@ -76,7 +81,7 @@ double LinkHealthMonitor::loss_pct(TimePoint now) const {
 }
 
 TransportState LinkHealthMonitor::evaluate(TimePoint now) {
-  const bool silent = !last_rx_ || secs(now - *last_rx_) > policy_.link_down_after_s;
+  const bool silent = !last_rx_ || secs(now - *last_rx_) > down_after_s();
   if (adapter_fault_ || silent) {
     state_ = TransportState::kDown;
     good_since_.reset();

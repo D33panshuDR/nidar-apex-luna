@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <set>
 
 #include <fmt/format.h>
@@ -21,6 +22,13 @@ const VehicleConfig* FleetConfig::find(VehicleId id) const {
     if (v.id == id) return &v;
   }
   return nullptr;
+}
+
+int FleetConfig::lora_slot(const VehicleConfig& vc) const {
+  if (vc.lora_slot) return *vc.lora_slot;
+  int below = 0;
+  for (const auto& v : vehicles) below += v.id.sysid < vc.id.sysid ? 1 : 0;
+  return below;
 }
 
 geo::LatLon FleetConfig::pad_cell_position(int row, int col) const {
@@ -119,6 +127,12 @@ void read_fleet(const YAML::Node& root, FleetConfig& f, Reader& r) {
     r.req(v, "udp_port", port, p);
     r.req(v, "band_m", vc.band_m, p);
     r.opt(v, "udp_remote", vc.udp_remote, p);
+    if (v["lora_slot"]) {
+      int slot = -1;
+      r.get(v["lora_slot"], slot, p + ".lora_slot");
+      if (slot < 0 || slot > 31) r.err(p + ".lora_slot", "must be 0..31");
+      vc.lora_slot = slot;
+    }
     if (sysid < 1 || sysid > 250) r.err(p + ".sysid", "must be 1..250");
     if (sysid == gcs_sysid) r.err(p + ".sysid", "collides with the GCS sysid");
     if (!sysids.insert(sysid).second) r.err(p + ".sysid", fmt::format("duplicate sysid {}", sysid));
@@ -220,6 +234,7 @@ void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
   r.opt(h, "min_sats", pc.health.min_sats, "health");
   r.opt(h, "min_battery_pct", pc.health.min_battery_pct, "health");
   r.opt(h, "vehicle_lost_s", pc.health.vehicle_lost_s, "health");
+  r.opt(h, "vehicle_lost_lora_s", pc.health.vehicle_lost_lora_s, "health");
 
   const YAML::Node fs = root["failsafe"];
   r.opt(fs, "enabled", pc.failsafe.enabled, "failsafe");
@@ -238,6 +253,34 @@ void read_policy(const YAML::Node& root, PolicyConfig& pc, Reader& r) {
   r.opt(d, "airborne_alt_m", pc.deconfliction.airborne_alt_m, "deconfliction");
 
   read_geofence(root, pc.geofence, r);
+
+  const YAML::Node lo = root["lora"];
+  r.opt(lo, "enabled", pc.lora.enabled, "lora");
+  r.opt(lo, "device", pc.lora.device, "lora");
+  r.opt(lo, "key_env", pc.lora.key_env, "lora");
+  r.opt(lo, "slot_ms", pc.lora.slot_ms, "lora");
+  r.opt(lo, "window_ms", pc.lora.window_ms, "lora");
+  r.opt(lo, "resync_s", pc.lora.resync_s, "lora");
+  r.opt(lo, "link_down_after_s", pc.comms.lora_link_down_after_s, "lora");
+  if (lo && lo["module"]) {
+    for (auto it = lo["module"].begin(); it != lo["module"].end(); ++it) {
+      const auto key = it->first.as<std::string>();
+      std::string value;
+      r.get(it->second, value, "lora.module." + key);
+      std::string norm;
+      for (const char ch : key) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+      }
+      // role, confirm and baud, and the aliases tarang accepts for them
+      static const std::set<std::string> kOwned{"role", "mode", "connectiontype", "confirm", "confirmmessage", "ack", "baud", "baudrate"};
+      if (kOwned.contains(norm)) r.err("lora.module." + key, "set by rs_core, not configurable");
+      pc.lora.module[key] = value;
+    }
+  }
+  if (pc.lora.enabled && pc.lora.device.empty()) r.err("lora.device", "required when lora.enabled");
+  if (pc.lora.slot_ms < 50 || pc.lora.slot_ms > 2550) r.err("lora.slot_ms", "must be 50..2550");
+  if (pc.lora.window_ms < 100 || pc.lora.window_ms > 2550) r.err("lora.window_ms", "must be 100..2550");
+  if (pc.comms.lora_link_down_after_s <= 0) r.err("lora.link_down_after_s", "must be > 0");
 }
 
 void read_profile(const YAML::Node& root, ProfileConfig& p, Reader& r) {

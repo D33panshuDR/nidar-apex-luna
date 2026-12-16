@@ -29,7 +29,7 @@ HealthReport assess_health(const VehicleView& v, const HealthPolicy& p, TimePoin
   }
   const auto& t = *v.telem;
   const double hb_age = std::chrono::duration<double>(now - t.last_heartbeat).count();
-  if (hb_age > p.vehicle_lost_s) worse(Health::kUnusable, fmt::format("heartbeat {:.1f}s old", hb_age));
+  if (hb_age > p.lost_after_s(v.link == comms::CompositeLinkState::kLoraOnly)) worse(Health::kUnusable, fmt::format("heartbeat {:.1f}s old", hb_age));
   if (t.gps_fix < 3) worse(Health::kUnusable, fmt::format("no 3D fix (fix={})", t.gps_fix));
   if (t.sats < p.min_sats) worse(Health::kDegraded, fmt::format("{} sats < {}", t.sats, p.min_sats));
   if (t.hdop > p.max_hdop) worse(Health::kDegraded, fmt::format("hdop {:.2f} > {:.2f}", t.hdop, p.max_hdop));

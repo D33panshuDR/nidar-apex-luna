@@ -234,7 +234,9 @@ void MissionDesk::tick() {
     const bool waiting_abort = t.abort_requested && !is_final(t.phase) && t.phase != DeliveryPhase::kAborted &&
                                t.phase != DeliveryPhase::kReturning;
     if (!waiting_start && !waiting_abort) continue;
-    if (t.send_attempts >= kMaxSendAttempts) {
+    const int max_attempts =
+        pipe_.link_state({t.sysid}) == comms::CompositeLinkState::kLoraOnly ? kMaxSendAttemptsLora : kMaxSendAttempts;
+    if (t.send_attempts >= max_attempts) {
       if (waiting_start) {
         t.phase = DeliveryPhase::kUnanswered;
         t.updated_unix_ms = now_unix_ms();
@@ -243,7 +245,7 @@ void MissionDesk::tick() {
       t.abort_requested = false;
       auto e = make_event("DeliveryUnanswered", Severity::kError,
                           fmt::format("task {}: {} did not answer {} after {} attempts (is rs_air running?)", id,
-                                      t.vehicle, waiting_start ? "the task" : "the abort", kMaxSendAttempts));
+                                      t.vehicle, waiting_start ? "the task" : "the abort", max_attempts));
       e.vehicle = t.vehicle;
       e.correlation_id = fmt::format("task-{}", id);
       e.details = {{"task_id", id}, {"target_id", t.target_id}};

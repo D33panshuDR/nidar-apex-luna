@@ -83,6 +83,7 @@ Live video from the drones, the Streams tab, and a demo with a test video (`pixi
 | `pixi run test` | C++ unit tests (ctest), then pytest |
 | `pixi run lint` | ruff |
 | `pixi run typecheck` | mypy |
+| `RS_ARDUPILOT=... pixi run lora-e2e` | SITL: a drone loses Wi-Fi and is brought home over LoRa (simulated air, or real modules with `--gcs-lora`/`--air-lora`) |
 | `pixi run ui-check` | TypeScript type check (`gcs/ui`, after `npm ci`) |
 | `pixi run ui-lint` | `cargo clippy -D warnings` for the Tauri backend |
 | `pixi run ui-test` | Rust unit tests of the Tauri backend |
@@ -99,7 +100,11 @@ Live video from the drones, the Streams tab, and a demo with a test video (`pixi
 | `config/policy.yaml` | file | required | Comms timings, health limits, failsafe thresholds, deconfliction, geofence |
 | `config/profiles/<name>.yaml` | file | `sitl` | `dev`, `sitl`, `competition`: gRPC address, dev tools, confirmation of interventions |
 | `config/mission.yaml` | file | defaults | `rs_mission` fusion and dispatch settings |
-| `config/air.yaml` | file | defaults | `rs_air` camera, survey and delivery settings |
+| `config/air.yaml` | file | defaults | `rs_air` camera, survey, delivery and LoRa (`lora`) settings |
+| `config/policy.yaml`: `lora` | section | `enabled: false` | GCS LoRa module (device, slot timing, module settings); see [protocol section 3](docs/reference/protocol.md#3-lora-backup-link-frames) |
+| `config/fleet.yaml`: `vehicles[*].lora_slot` | int 0..31 | index by sysid | The drone's LoRa slot |
+| `RS_LORA_KEY` | env (hex, at least 16 bytes) | none | LoRa link key, the same on the GCS and every drone; required when LoRa is enabled. The variable name is `lora.key_env`. |
+| `RS_TARANG_LIB` | env | `build/lora-native/libtarang_c.so` | `rs_air`'s Tarang driver library (`pixi run lora-native`) |
 | `rs_core --discovery-port` | int | `14550` | UDP port that lists drones not in the fleet (0 = off) |
 | `RS_ARDUPILOT` | env | none | ArduPilot tree for SITL |
 | `RS_CORE_ADDR` | env | `127.0.0.1:50051` | gRPC address used by the UI and `rsctl` |

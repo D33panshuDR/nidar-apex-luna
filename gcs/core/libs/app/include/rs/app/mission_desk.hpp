@@ -136,6 +136,8 @@ class MissionDesk {
 
   static constexpr size_t kMaxReports = 200;
   static constexpr int kMaxSendAttempts = 10;
+  /// While LoRa is the drone's only link (one GCS window every few seconds), resend for longer.
+  static constexpr int kMaxSendAttemptsLora = 30;
 
  private:
   void on_target_report(const comms::InboundMessage& in);

@@ -77,7 +77,26 @@ void TelemetryAggregator::on_message(const comms::InboundMessage& in) {
       for (const auto& [id, fn] : std::map<uint64_t, ModeListener>(hb_listeners_)) fn(hb.custom_mode, armed);
       return;
     }
+    case MAVLINK_MSG_ID_RS_VEHICLE_STATUS_COMPACT: {
+      // The LoRa codec's coarse status (2 m, 0.5 m steps): only fills in what the IP telemetry no longer provides.
+      mavlink_rs_vehicle_status_compact_t c;
+      mavlink_msg_rs_vehicle_status_compact_decode(&m, &c);
+      const TimePoint now = in.rx_time;
+      if (now - last_position_ > kIpStale && !(c.lat == 0 && c.lon == 0)) {
+        t_.has_position = true;
+        t_.lat_deg = c.lat / 1e7;
+        t_.lon_deg = c.lon / 1e7;
+        if (c.alt_rel_dm != INT16_MIN) t_.alt_rel_m = static_cast<float>(c.alt_rel_dm) / 10.f;
+      }
+      if (now - last_battery_ > kIpStale && c.battery_pct != UINT8_MAX) t_.battery_pct = c.battery_pct;
+      if (now - last_gps_ > kIpStale) {
+        t_.gps_fix = c.gps_fix;
+        if (c.hdop_cm != UINT16_MAX) t_.hdop = c.hdop_cm / 100.f;
+      }
+      break;
+    }
     case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
+      last_position_ = in.rx_time;
       mavlink_global_position_int_t p;
       mavlink_msg_global_position_int_decode(&m, &p);
       // Reboot: boot time jumps backwards by more than a few seconds.
@@ -108,6 +127,7 @@ void TelemetryAggregator::on_message(const comms::InboundMessage& in) {
       break;
     }
     case MAVLINK_MSG_ID_SYS_STATUS: {
+      last_battery_ = in.rx_time;
       mavlink_sys_status_t s;
       mavlink_msg_sys_status_decode(&m, &s);
       if (s.voltage_battery != UINT16_MAX) t_.battery_v = s.voltage_battery / 1000.f;
@@ -121,6 +141,7 @@ void TelemetryAggregator::on_message(const comms::InboundMessage& in) {
       break;
     }
     case MAVLINK_MSG_ID_GPS_RAW_INT: {
+      last_gps_ = in.rx_time;
       mavlink_gps_raw_int_t g;
       mavlink_msg_gps_raw_int_decode(&m, &g);
       t_.gps_fix = g.fix_type;
@@ -176,7 +197,7 @@ void TelemetryAggregator::check() {
   const TimePoint now = sched_.now();
   if (t_.connected) {
     const double age = std::chrono::duration<double>(now - t_.last_heartbeat).count();
-    if (age > hp_.vehicle_lost_s) {
+    if (age > hp_.lost_after_s(pipe_.link_state({vc_.id.sysid}) == comms::CompositeLinkState::kLoraOnly)) {
       t_.connected = false;
       publish();
       event("VehicleLost", Severity::kError, fmt::format("{} lost: no heartbeat for {:.1f} s", vc_.callsign, age),

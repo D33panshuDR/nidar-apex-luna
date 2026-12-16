@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import time
@@ -25,6 +26,9 @@ from .delivery.hardware import make_delivery_hardware
 from .fc.mavlink import MavlinkFci
 from .geotag.survey import make_frame_source
 from .link import BridgeLink, GcsLink, RouterLink
+from .lora.frames import LoraError, parse_key
+from .lora.node import LoraNode
+from .lora.radio import Radio, open_radio
 from .store import StateStore
 from .stream.pipeline import build_commands, stream_port
 from .stream.streamer import Streamer, popen_spawner
@@ -68,17 +72,30 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as err:
         logger.error("configuration error", extra={"error": str(err)})
         return 2
+    radio: Radio | None = None
+    lora: LoraNode | None = None
+    if cfg.lora.enabled:
+        try:
+            key = parse_key(os.environ.get(cfg.lora.key_env, ""))
+            radio = open_radio(cfg.lora.device, vehicle.sysid, dict(cfg.lora.module))
+        except LoraError as err:
+            logger.error("LoRa backup link unavailable", extra={"error": str(err), "device": cfg.lora.device,
+                                                                 "key_env": cfg.lora.key_env})
+            return 2
     origin = fleet.mission_origin.latlon()
     frame = LocalFrame(origin)
     ours = fleet.gcs.sysid
     fci = MavlinkFci(args.fc, vehicle.sysid, origin, gcs_sysid=ours)
     link: GcsLink = BridgeLink(fci, gcs[0], gcs[1], vehicle.sysid, gcs_sysid=ours) if gcs else RouterLink(fci, gcs_sysid=ours)
+    if radio is not None:
+        lora = LoraNode(vehicle.sysid, fleet.lora_slot(vehicle), key, radio, fci, cfg.lora.beacon_timeout_s)
+        logger.info("LoRa backup link on", extra={"device": cfg.lora.device, "slot": lora.slot})
     store = StateStore(args.state_dir / vehicle.callsign)
     agent = Agent(vehicle, cfg, frame, fci, link, store, time.monotonic, time.time,
                   frame_source=make_frame_source(cfg, frame, time.monotonic) if vehicle.role == "scout" else None,
                   hardware=make_delivery_hardware(cfg.delivery, vehicle.kits, fci) if vehicle.role == "delivery" else None,
                   # A GCS on this host means simulation: this computer's Wi-Fi says nothing about the drone.
-                  wifi_dbm=None if gcs and gcs[0] in ("127.0.0.1", "localhost") else read_wifi_dbm)
+                  wifi_dbm=None if gcs and gcs[0] in ("127.0.0.1", "localhost") else read_wifi_dbm, lora=lora)
     streamer: Streamer | None = None
     if cfg.stream.enabled:
         port = stream_port(cfg.stream, vehicle.sysid)
@@ -107,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if streamer is not None:
             streamer.stop()
+        if radio is not None:
+            radio.close()
     logger.info("stopped")
     return 0
 

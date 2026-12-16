@@ -67,6 +67,70 @@ TEST_F(VehicleTest, LostAfterHeartbeatSilenceAndReconnects) {
   EXPECT_TRUE(v->telemetry()->connected);
 }
 
+TEST_F(VehicleTest, LoraOnlyLinkWaitsLongerBeforeVehicleLost) {
+  pipe.state = comms::CompositeLinkState::kLoraOnly;
+  connect();
+  ap.position(10);  // no stream re-request, whose answer would refresh the heartbeat
+
+  sched.advance(10s);
+
+  EXPECT_TRUE(v->telemetry()->connected);
+  EXPECT_FALSE(has_event("VehicleLost"));
+}
+
+TEST_F(VehicleTest, LoraOnlyLinkStillLosesASilentVehicle) {
+  pipe.state = comms::CompositeLinkState::kLoraOnly;
+  connect();
+  ap.position(10);  // streams are flowing, so no stream re-request (which the fake answers with a heartbeat)
+
+  sched.advance(13s);
+
+  EXPECT_FALSE(v->telemetry()->connected);
+  EXPECT_TRUE(has_event("VehicleLost"));
+}
+
+mavlink_message_t compact(int32_t lat, int32_t lon, int16_t alt_dm, uint8_t battery) {
+  mavlink_message_t m;
+  mavlink_msg_rs_vehicle_status_compact_pack(11, 1, &m, lat, lon, alt_dm, 150, 5, 0, battery, 3, 0, 0);
+  return m;
+}
+
+TEST_F(VehicleTest, CompactStatusFillsPositionWhenIpTelemetryIsStale) {
+  connect();
+  ap.position(10);
+  sched.advance(3s);
+
+  pipe.deliver(compact(-353600000, 1491600000, 205, 64));
+
+  EXPECT_DOUBLE_EQ(v->telemetry()->lat_deg, -35.36);
+  EXPECT_DOUBLE_EQ(v->telemetry()->lon_deg, 149.16);
+  EXPECT_FLOAT_EQ(v->telemetry()->alt_rel_m, 20.5f);
+  EXPECT_EQ(v->telemetry()->battery_pct, 64);
+  EXPECT_FLOAT_EQ(v->telemetry()->hdop, 1.5f);
+}
+
+TEST_F(VehicleTest, CompactStatusIsIgnoredWhileIpTelemetryIsFresh) {
+  connect();
+  ap.position(10);
+
+  pipe.deliver(compact(-353600000, 1491600000, 205, 64));
+
+  EXPECT_FLOAT_EQ(v->telemetry()->alt_rel_m, 10.f);
+  EXPECT_DOUBLE_EQ(v->telemetry()->lat_deg, -35.363262);
+}
+
+TEST_F(VehicleTest, CompactStatusUnknownValuesLeaveTelemetryUnchanged) {
+  connect();
+  ap.position(10);
+  sched.advance(3s);
+
+  pipe.deliver(compact(0, 0, INT16_MIN, UINT8_MAX));
+
+  EXPECT_FLOAT_EQ(v->telemetry()->alt_rel_m, 10.f);
+  EXPECT_DOUBLE_EQ(v->telemetry()->lat_deg, -35.363262);
+  EXPECT_EQ(v->telemetry()->battery_pct, -1);
+}
+
 TEST_F(VehicleTest, RebootIsDetectedFromBootTime) {
   connect();
   ap.position(0, 60000);

@@ -32,6 +32,7 @@ struct VehicleConfig {
   int pad_row{0};
   int pad_col{0};
   std::vector<KitSlotConfig> kits;
+  std::optional<int> lora_slot;  // LoRa time slot; empty = index in the fleet sorted by sysid (FleetConfig::lora_slot)
 };
 
 struct FleetConfig {
@@ -45,6 +46,8 @@ struct FleetConfig {
 
   const VehicleConfig* find(std::string_view callsign_or_sysid) const;
   const VehicleConfig* find(VehicleId id) const;
+  /// LoRa slot of `vc`: its `lora_slot`, else its index among `vehicles` sorted by sysid (rs_air uses the same rule).
+  int lora_slot(const VehicleConfig& vc) const;
   // Home position of a pad cell (row 0 = north, col 0 = west, (1,1) = centre).
   geo::LatLon pad_cell_position(int row, int col) const;
 };
@@ -61,6 +64,7 @@ struct CommsPolicy {
   double timesync_period_s{1.0};
   double uplink_timeout_s{5.0};
   double queue_ttl_s{5.0};
+  double lora_link_down_after_s{12.0};  // LoRa transport DOWN after this silence (policy.yaml lora.link_down_after_s)
 };
 
 struct CommandPolicy {
@@ -80,6 +84,8 @@ struct HealthPolicy {
   int min_sats{6};
   double min_battery_pct{30.0};
   double vehicle_lost_s{3.0};
+  double vehicle_lost_lora_s{12.0};  // while LoRa is the only link: heartbeats come once per LoRa cycle
+  double lost_after_s(bool lora_only) const { return lora_only ? vehicle_lost_lora_s : vehicle_lost_s; }
 };
 
 struct FailsafePolicy {
@@ -101,6 +107,17 @@ struct GeofencePolicy {
   double max_alt_m{60.0};
 };
 
+// LoRa backup link (ADR 0004, ADR 0005; docs/reference/protocol.md section 3). policy.yaml `lora:`.
+struct LoraPolicy {
+  bool enabled{false};
+  std::string device;                  // serial port of the GCS module (ROOT), or "sim:<base_port>" for SITL
+  std::string key_env{"RS_LORA_KEY"};  // env var holding the hex link key (at least 16 bytes)
+  int slot_ms{400};                    // one drone frame per slot: a 20-byte frame takes ~290 ms at SF8/BW125
+  int window_ms{1200};                 // after the beacon: GCS commands (window_ms / slot_ms - 1 of them)
+  double resync_s{10.0};               // silence after which a sender's frame counter is trusted again
+  std::map<std::string, std::string> module;  // tarang settings applied at start: data_rate, channel, pan_id, power
+};
+
 struct PolicyConfig {
   CommsPolicy comms;
   CommandPolicy commands;
@@ -109,6 +126,7 @@ struct PolicyConfig {
   FailsafePolicy failsafe;
   DeconflictionPolicy deconfliction;
   GeofencePolicy geofence;
+  LoraPolicy lora;
 };
 
 struct ProfileConfig {

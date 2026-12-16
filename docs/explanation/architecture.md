@@ -17,7 +17,7 @@ It replaces three older design sets, which are kept read-only in `../legacy/`: `
  │                        delivery: RS_DELIVERY_TASK → drop    │  drone │  ┌─────┴──────┬─────────────┬──────────┐              │
  │                        both:     RS_MODULE_STATUS 1 Hz      │        │  UI (Tauri)  rs_mission     rsctl      sim/run_e2e  │
  └───────────────────────────────────────────────────┘        └────────────────────────────────────────────────────────────┘
-        (later) LoRa radio ─────── fixed message set + heartbeat ──────▶ GCS LoRa node
+        LoRa radio (SLAVE) ─────── safety, goto, reports, tasks; GCS-timed slots ──▶ GCS LoRa module (ROOT)
 ```
 
 | Part | Path | Language | Job |
@@ -62,11 +62,10 @@ Every step carries an id through every log: `track_id` and `report_seq` for repo
 | `config/policy.yaml` | core, `rs_mission` | Comms timings, health limits, failsafe thresholds, deconfliction, geofence |
 | `config/profiles/*.yaml` | core | `dev`, `sitl`, `competition`: gRPC address, dev service, whether interventions need confirmation |
 | `config/mission.yaml` (optional) | `rs_mission` | `fusion` and `dispatch` settings (see `rs_common/config.py` `MissionConfig`) |
-| `config/air.yaml` (optional) | `rs_air` | Camera, survey (detector, simulated targets), delivery tolerances |
+| `config/air.yaml` (optional) | `rs_air` | Camera, survey (detector, simulated targets), delivery tolerances, LoRa module (`lora`) |
 
 ## Not done yet
 
-- **LoRa backup link.** See [protocol](../reference/protocol.md#3-lora-fixed-set-planned).
 - **Real camera driver and detector.** `survey.detector: camera` runs the camera pipeline with stubs (`StubCamera`, `StubDetector`). See [work-on-geotagging.md](../how-to/work-on-geotagging.md).
 - **Multiple kits per person.**
 - **AMSL altitudes.** Goto uses altitudes relative to home only.

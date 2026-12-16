@@ -69,6 +69,7 @@ class FleetVehicle(_Lenient):
     band_m: float = Field(gt=0, le=120)
     pad_cell: tuple[int, int] = (1, 1)
     kits: tuple[KitSlot, ...] = ()
+    lora_slot: int | None = Field(None, ge=0, le=31)  # LoRa time slot; default: index in the fleet sorted by sysid
 
 
 class Fleet(_Lenient):
@@ -86,6 +87,15 @@ class Fleet(_Lenient):
             if v.callsign.upper() == callsign.upper():
                 return v
         raise ConfigError(f"no vehicle {callsign!r} in fleet.yaml")
+
+    def lora_slot(self, v: FleetVehicle) -> int:
+        """The vehicle's LoRa slot: ``lora_slot`` if set, else its index among the vehicles sorted by sysid.
+
+        rs_core assigns slots by the same rule (gcs/core/libs/lora/src/hub.cpp).
+        """
+        if v.lora_slot is not None:
+            return v.lora_slot
+        return sorted(x.sysid for x in self.vehicles).index(v.sysid)
 
 
 # ---------------------------------------------------------------- policy.yaml (shared): geofence only
@@ -193,11 +203,33 @@ class StreamConfig(_Strict):
         return self
 
 
+class LoraAirConfig(_Strict):
+    """The drone's end of the LoRa backup link (docs/reference/protocol.md section 3)."""
+
+    enabled: bool = False
+    device: str = ""                   # serial port of the Tarang module, or sim:<base_port> for SITL
+    key_env: str = Field("RS_LORA_KEY", pattern=r"^[A-Z_][A-Z0-9_]*$")  # env var holding the hex link key
+    beacon_timeout_s: float = Field(12.0, ge=2, le=60)
+    # Module settings applied at start if they differ (tarang keys: data_rate, channel, pan_id, power).
+    module: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _device_when_enabled(self) -> LoraAirConfig:
+        if self.enabled and not self.device:
+            raise ValueError("lora.enabled needs lora.device")
+        # role, confirm and baud, and the aliases tarang accepts for them (it ignores case and punctuation)
+        owned = {"role", "mode", "connectiontype", "confirm", "confirmmessage", "ack", "baud", "baudrate"}
+        if owned & {"".join(c for c in k.lower() if c.isalnum()) for k in self.module}:
+            raise ValueError("lora.module must not set role, confirm or baud: rs_air owns those")
+        return self
+
+
 class AirConfig(_Strict):
     camera: CameraConfig = CameraConfig()
     survey: SurveyConfig = SurveyConfig()
     delivery: DeliveryConfig = DeliveryConfig()
     stream: StreamConfig = StreamConfig()
+    lora: LoraAirConfig = LoraAirConfig()
     tick_hz: float = Field(20.0, gt=1, le=100)
     status_hz: float = Field(1.0, gt=0.1, le=10)
 

@@ -28,6 +28,19 @@ health:
   min_sats: 6
   min_battery_pct: 30.0
   vehicle_lost_s: 3.0
+  vehicle_lost_lora_s: 12.0    # while LoRa is the only link (one heartbeat per LoRa cycle, 4 s with 7 drones)
+
+# LoRa backup link (docs/adr/0005-lora-star-topology.md). The GCS module is the ROOT; every drone module is a SLAVE.
+# The link key is hex (at least 16 bytes) in the environment variable named by key_env, never in this file.
+lora:
+  enabled: false
+  device: /dev/ttyUSB0         # serial port of the GCS module, or sim:<base_port> for SITL
+  key_env: RS_LORA_KEY
+  slot_ms: 400                 # one drone frame per slot; a 20-byte frame takes ~290 ms at SF8/BW125 (measured)
+  window_ms: 1200              # beacon + up to window_ms/slot_ms - 1 GCS frames
+  resync_s: 10.0               # silence after which a sender's frame counter is trusted again
+  link_down_after_s: 12.0      # LoRa transport DOWN after this long without a valid frame
+  module: {}                   # tarang settings applied at start, e.g. {data_rate: "SF8 / BW125", channel: "865.5", pan_id: "DE6E"}; SF12 is too slow for 250 ms slots
 
 failsafe:
   enabled: true

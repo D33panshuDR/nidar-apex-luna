@@ -67,6 +67,81 @@ TEST_F(BadFleet, MissingFileIsReported) {
   EXPECT_NE(cfg.error().message.find("nope.yaml: cannot open file"), std::string::npos);
 }
 
+// The repository config with the `lora:` section of policy.yaml edited.
+class LoraPolicyFile : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dir_ = fs::temp_directory_path() / ("rs_lora_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
+                                        ::testing::UnitTest::GetInstance()->current_test_info()->name());
+    fs::create_directories(dir_);
+    fs::copy(RS_CONFIG_DIR, dir_, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+  }
+  void TearDown() override { fs::remove_all(dir_); }
+  // Replaces `from` (one line of the lora section) with `to`.
+  void edit(const std::string& from, const std::string& to) {
+    std::ifstream in(dir_ / "policy.yaml");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto at = text.find(from);
+    ASSERT_NE(at, std::string::npos) << from;
+    text.replace(at, from.size(), to);
+    std::ofstream(dir_ / "policy.yaml") << text;
+  }
+  fs::path dir_;
+};
+
+TEST_F(LoraPolicyFile, RepositoryDefaultsAreOffWithTheDocumentedTiming) {
+  auto cfg = load_config(dir_, "dev");
+
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().describe();
+  EXPECT_FALSE(cfg->policy.lora.enabled);
+  EXPECT_EQ(cfg->policy.lora.key_env, "RS_LORA_KEY");
+  EXPECT_EQ(cfg->policy.lora.slot_ms, 400);
+  EXPECT_EQ(cfg->policy.lora.window_ms, 1200);
+  EXPECT_DOUBLE_EQ(cfg->policy.comms.lora_link_down_after_s, 12.0);
+  EXPECT_DOUBLE_EQ(cfg->policy.health.vehicle_lost_lora_s, 12.0);
+}
+
+TEST_F(LoraPolicyFile, ModuleSettingsAreRead) {
+  edit("  module: {}", "  module: {data_rate: \"2\", channel: \"5\"}");
+
+  auto cfg = load_config(dir_, "dev");
+
+  ASSERT_TRUE(cfg.has_value()) << cfg.error().describe();
+  EXPECT_EQ(cfg->policy.lora.module, (std::map<std::string, std::string>{{"channel", "5"}, {"data_rate", "2"}}));
+}
+
+class LoraOwnedSetting : public LoraPolicyFile, public ::testing::WithParamInterface<const char*> {};
+
+TEST_P(LoraOwnedSetting, IsRefused) {
+  edit("  module: {}", std::string("  module: {") + GetParam() + ": \"1\"}");
+
+  auto cfg = load_config(dir_, "dev");
+
+  ASSERT_FALSE(cfg.has_value());
+  EXPECT_NE(cfg.error().message.find("set by rs_core"), std::string::npos) << cfg.error().message;
+}
+
+INSTANTIATE_TEST_SUITE_P(RoleConfirmBaudAndAliases, LoraOwnedSetting,
+                         ::testing::Values("role", "Mode", "connection_type", "confirm", "ack", "baud", "baud_rate"));
+
+TEST_F(LoraPolicyFile, EnabledWithoutDeviceIsRefused) {
+  edit("  enabled: false\n  device: /dev/ttyUSB0", "  enabled: true\n  device: \"\"");
+
+  auto cfg = load_config(dir_, "dev");
+
+  ASSERT_FALSE(cfg.has_value());
+  EXPECT_NE(cfg.error().message.find("lora.device"), std::string::npos) << cfg.error().message;
+}
+
+TEST_F(LoraPolicyFile, SlotOutsideTheBeaconRangeIsRefused) {
+  edit("  slot_ms: 400", "  slot_ms: 2600");
+
+  auto cfg = load_config(dir_, "dev");
+
+  ASSERT_FALSE(cfg.has_value());
+  EXPECT_NE(cfg.error().message.find("lora.slot_ms"), std::string::npos) << cfg.error().message;
+}
+
 namespace {
 GeofencePolicy field() { return {{{{23.2910, 77.2730}, {23.2910, 77.2750}, {23.2930, 77.2750}}}, 45.5}; }
 }  // namespace

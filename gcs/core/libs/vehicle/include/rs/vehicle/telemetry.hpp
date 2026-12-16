@@ -94,6 +94,11 @@ class TelemetryAggregator {
   uint64_t next_listener_{1};
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   TimePoint streams_requested_{};
+  // Last IP telemetry of each kind; RS_VEHICLE_STATUS_COMPACT (LoRa) is used only once these are stale.
+  static constexpr Duration kIpStale = std::chrono::seconds(2);
+  TimePoint last_position_{};
+  TimePoint last_battery_{};
+  TimePoint last_gps_{};
 };
 
 }  // namespace rs::vehicle

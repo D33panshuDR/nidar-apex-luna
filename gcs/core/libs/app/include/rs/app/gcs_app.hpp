@@ -24,6 +24,10 @@
 #include "rs/comms/gateway.hpp"
 #include "rs/vehicle/gcs_heartbeat.hpp"
 
+namespace rs::lora {
+class LoraHub;
+}
+
 namespace asio {
 class io_context;
 }
@@ -175,6 +179,7 @@ class GcsApp {
   Status build();
   void rebuild_snapshot();
   Status bind_vehicle(const VehicleConfig& vc);
+  Status build_lora();
   void fleet_changed();
   Status save_geofence(const GeofencePolicy& fence) const;
   Status adopt_sysid(VehicleId old, uint8_t next, bool save, const Actor& a);
@@ -190,8 +195,10 @@ class GcsApp {
   std::unique_ptr<persistence::EventStore> store_;
   std::unique_ptr<mav::TlogWriter> tlog_;
   std::unique_ptr<comms::IMessageTap> tap_;
+  std::unique_ptr<lora::LoraHub> lora_;  // before gateway_: the gateway owns adapters that point into the hub
   std::unique_ptr<comms::CommsGateway> gateway_;
-  std::map<uint8_t, comms::FaultyAdapter*> faulty_;
+  std::map<uint8_t, comms::FaultyAdapter*> faulty_;       // IP link of each vehicle, by sysid
+  std::map<uint8_t, comms::FaultyAdapter*> lora_faulty_;  // LoRa link of each vehicle, by sysid
   std::unique_ptr<fleet::FleetRegistry> fleet_;
   std::unique_ptr<vehicle::GcsHeartbeat> heartbeat_;
   std::unique_ptr<safety::VehicleSafetyActuator> actuator_;

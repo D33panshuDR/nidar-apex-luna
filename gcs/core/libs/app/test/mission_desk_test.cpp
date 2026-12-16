@@ -154,6 +154,16 @@ TEST_F(MissionDeskTest, UnansweredTaskIsResentThenGivenUp) {
   EXPECT_TRUE(desk->dispatch(req()));  // the drone is free again
 }
 
+TEST_F(MissionDeskTest, UnansweredTaskOverLoraIsResentForLonger) {
+  pipe.state = comms::CompositeLinkState::kLoraOnly;
+  auto id = *desk->dispatch(req());
+
+  sched.advance(20s);
+
+  EXPECT_EQ(desk->tasks().at(id).phase, DeliveryPhase::kPending);
+  EXPECT_GT(pipe.sent_of(MAVLINK_MSG_ID_RS_DELIVERY_TASK).size(), static_cast<size_t>(MissionDesk::kMaxSendAttempts));
+}
+
 TEST_F(MissionDeskTest, AnsweredTaskIsNotResent) {
   auto id = *desk->dispatch(req());
   pipe.deliver(status(id, 1));

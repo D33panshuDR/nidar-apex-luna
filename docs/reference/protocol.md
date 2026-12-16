@@ -6,7 +6,7 @@ There are four links, each with one job:
 |---|---|---|
 | **MAVLink over IP** (UniFi mesh Wi-Fi) | each drone ↔ `rs_core` | ArduPilot MAVLink plus the `RS_*` dialect below. This is the main link. |
 | **gRPC `rs.v1`** (localhost or LAN) | `rs_core` ↔ UI, `rs_mission`, `rsctl` | Commands, telemetry, events, fleet admin, targets and deliveries |
-| **LoRa** | each drone ↔ GCS LoRa node | Backup link: a fixed message set plus a heartbeat. *Not built yet*; see section 3. |
+| **LoRa** (TarangConnect-LN) | each drone ↔ GCS LoRa module | Backup link: a fixed message set plus status, in GCS-timed slots; see section 3. |
 | **Video over UDP** (same mesh) | each streaming drone → GCS UI | H.264 in MPEG-TS, one port per drone; see section 4. |
 
 ## 1. MAVLink: the `rescueswarm` dialect
@@ -110,18 +110,75 @@ Each of these is also recorded in `events.db` and `core.jsonl`:
 | `RouteStarted`, `RouteWaypointReached`, `RoutePaused`, `RouteResumed` | A route starts, reaches a waypoint, pauses or resumes (correlation id `route-<id>`) |
 | `RouteCompleted`, `RouteAborted` | A route ends; `details.reason` says why (correlation id `route-<id>`) |
 
-## 3. LoRa: fixed set (planned)
+## 3. LoRa: backup link frames
 
-- **Status:** not built yet. This is the next step after the IP pipeline.
-- **Frames:** fixed binary frames of 8 bytes or fewer, plus a 4-byte MAC. There is no MAVLink on LoRa.
-  - **Heartbeat** (drone → GCS, and the GCS beacon): sysid, mode, armed, battery %, lat/lon packed to decimetres, link flags.
-  - **Commands** (GCS → drone): `RTL`, `HOLD`, `LAND`, `RESUME`, `RTL_ALL`, `LAND_ALL`, each with a `cmd_id`.
-  - **Replies:** `ACK(cmd_id)`, plus `ALERT(code)` from a drone.
-- **Heartbeat relay:** while LoRa beacons are fresh, `rs_air` keeps sending the GCS heartbeat to the FC. This means ArduPilot's `FS_GCS` failsafe holds off while the backup link is alive.
-- **Planned code:**
-  - The codec and shared test vectors: `uav/rs_air/lora/` (Python) and a core adapter (C++).
-  - A simulated LoRa adapter for SITL tests.
-  - The Tarang hardware driver, which stays a stub until bench tests.
+The decisions are in [ADR 0004](../adr/0004-lora-fixed-set.md) (a fixed message set), [ADR 0005](../adr/0005-lora-star-topology.md) (star topology and slots) and [ADR 0006](../adr/0006-lora-mission-frames.md) (goto, reports and delivery tasks; slot timing).
+
+- **Code:**
+  - C++ `gcs/core/libs/lora/`: frames, hub (beacon and slot timing), MAVLink codec, Tarang and simulated radios.
+  - Python `uav/rs_air/lora/`: frames, drone node, radios.
+- **Shared test vectors:** `protocol/lora/vectors.json`. Both test suites check them.
+
+### Frame layout
+
+Every frame is a body of at most 16 bytes, followed by a 4-byte MAC. Multi-byte fields are big-endian.
+
+- Body byte 0: `type << 4 | flags`.
+- Body byte 1: a sysid. For drone frames it is the sender. For GCS frames it is the target, and 0 means every drone.
+- Body byte 2: an 8-bit counter per sender.
+- MAC: `HMAC-SHA256(key, "RSL1" + body)[:4]`.
+
+| Type | Dir | Bytes | Body after byte 2 |
+|---|---|---|---|
+| `STATUS_POS` = 1 | drone → GCS | 8 | mode, battery % (255 unknown), east/north from the mission origin as two 12-bit signed values in 2 m units (±4094 m; -2048 unknown) |
+| `STATUS_AUX` = 2 | drone → GCS | 8 | mode, battery %, altitude in 0.5 m (255 unknown), GPS fix (low nibble) and HDOP×2 (high nibble, 15 unknown), delivery phase (low nibble) and kits (high nibble) |
+| `ACK` = 3 | drone → GCS | 6 | mode, `cmd << 4 | result`, `cmd_id` |
+| `ALERT` = 4 | drone → GCS | 6 | mode, code, argument |
+| `BEACON` = 8 | GCS → all | 6 | bit 0 of the flags = GCS app OK; `slot_ms / 10`, `window_ms / 10`, number of slots |
+| `CMD` = 9 | GCS → drone or all | 5 | command, `cmd_id` |
+| `TASK_STATUS` = 5 | drone → GCS | 8 | mode, task id (u16), `reason << 4 \| phase`, kits bitmask |
+| `REPORT` = 6 | drone → GCS | 16 | mode, report seq (u16), track id (u16), east and north (i16, dm), sigma (0.1 m, 255 = 25.5 m or more), confidence %, observations (255 = 255 or more), `multiplicity << 4 \| age_s` (both 15 = 15 or more) |
+| `GOTO` = 10 | GCS → drone | 10 | `cmd_id`, east and north (i16, dm), altitude above home (u16, dm) |
+| `TASK` = 11 | GCS → drone | 15 | flags bit 0 = abort; task id (u16), target id (u16), east and north (i16, dm), drop altitude (u16, dm), expiry s (u16, 0 = none) |
+| `TARGET_ACK` = 12 | GCS → drone | 9 | report seq (u16), target id (u16), state, reason (as `RS_TARGET_ACK`) |
+
+- **Drone flags:** bit 0 armed, bit 1 IP link OK (`rs_air` hears the GCS over IP), bit 2 FC connected, bit 3 FC failsafe.
+- **Commands:** `RTL` 1, `HOLD` 2 (BRAKE), `LAND` 3, `RESUME` 4. `RESUME` returns to the mode the drone was in before a LoRa `HOLD`. Code 5 (`GOTO`) appears only in an ACK, answering a `GOTO` frame; a `CMD` frame with code 5 is invalid.
+- **Positions** (dm fields) are east and north of the mission origin, ±3276.7 m. A value outside the range is refused at encoding, and the message stays on IP.
+- **Results:** `OK` 0, `FAILED` 1, `UNSUPPORTED` 2, `NO_FC` 3.
+- **Alerts:** `FC_FAILSAFE` 1 (argument = mode), `BATTERY_LOW` 2, `FC_LOST` 3.
+- **Slot order on a drone:** a pending ACK, then a pending ALERT, then a data frame (`TASK_STATUS` before `REPORT`) and a status frame take turns. Status frames alternate `STATUS_POS` and `STATUS_AUX`.
+- **Data frames:** a newer report of the same track replaces the queued one, and a report is dropped once acknowledged (over IP or LoRa). Delivery phases are sent in order when they change, and again every 10 s while unchanged. An unsent phase is replaced by the next one unless it is `ACCEPTED`, `RELEASED`, `CONFIRMED`, `DONE`, `ABORTED` or `REJECTED`, so the GCS always sees the release.
+- **Window order on the GCS:** `CMD` and task aborts, then `GOTO` and `TASK`, then `TARGET_ACK`. A newer frame of the same kind for a drone replaces the queued one. A `GOTO` is sent up to 3 times until its ACK arrives.
+
+### Rules
+
+- **Key:** hex, at least 16 bytes. It is read from the environment variable named by `lora.key_env` (default `RS_LORA_KEY`), the same on the GCS and on every drone. It is never logged or stored in config files.
+- **Replay:** a frame is accepted if its counter is 1 to 127 ahead of the last accepted one (mod 256), or after `resync_s` (10 s) of silence from that sender. Frames with a bad MAC and replays are counted in the `lora` section of `DumpState`.
+- **Addressing:**
+  - Beacons are broadcast.
+  - A command goes unicast to the drone's EUI once the GCS has heard that drone, and is broadcast before that. The target sysid always selects the drone.
+- **On the drone:** `GOTO` flies the FC to the point if it is armed and in GUIDED, else it is refused in the ACK. `TASK` and `TARGET_ACK` go to the agent as if they were the MAVLink messages; a task flies at the drone's own `band_m`.
+- **On the GCS:** each drone has a LoRa binding next to its IP binding in the comms gateway. The codec turns LoRa into MAVLink, so the rest of `rs_core` sees MAVLink only:
+  - each drone frame becomes a `HEARTBEAT`, followed by one of the following, all from compid 1:
+    - `RS_VEHICLE_STATUS_COMPACT` for a status frame;
+    - `COMMAND_ACK` for an ACK;
+    - `STATUSTEXT` for an alert, and for the ACK of a `GOTO`;
+    - `RS_DELIVERY_STATUS` for a `TASK_STATUS`;
+    - `RS_TARGET_REPORT` for a `REPORT`, observed at the GCS's time of arrival minus the frame's age;
+  - `COMMAND_LONG` `DO_SET_MODE` RTL/BRAKE/LAND and `DO_PAUSE_CONTINUE` become `CMD` frames;
+  - `SET_POSITION_TARGET_GLOBAL_INT` (relative altitude) becomes `GOTO`, `RS_DELIVERY_TASK` becomes `TASK`, and `RS_TARGET_ACK` becomes `TARGET_ACK`;
+  - the telemetry snapshot uses `RS_VEHICLE_STATUS_COMPACT` only for fields whose IP telemetry is more than 2 s old.
+- **Heartbeat relay:** while `rs_air` does not hear the GCS over IP but has a beacon less than `lora.beacon_timeout_s` (12 s) old, it sends the GCS heartbeat to the FC at 1 Hz (sysid of the GCS, compid 190). ArduPilot's `FS_GCS` therefore holds off while the backup link is alive.
+
+### Simulated air (SITL)
+
+`lora.device: sim:<base_port>` on both sides:
+
+- node 0 (the GCS) binds `127.0.0.1:<base_port>`;
+- the drone with sysid N binds `<base_port> + N`;
+- a datagram is the 8-byte sender EUI followed by the sealed frame;
+- the EUI of node N is `52:53:00:00:00:00:00:N`.
 
 ## 4. Video: H.264 in MPEG-TS over UDP
 

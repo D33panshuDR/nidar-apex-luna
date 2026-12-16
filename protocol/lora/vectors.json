@@ -1,0 +1,285 @@
+{
+  "comment": "Shared LoRa frame vectors (docs/reference/protocol.md section 3). Checked by tests/air/test_lora_frames.py and gcs/core/libs/lora/test/frames_test.cpp. hdop, positions and sigma are the decoded (quantised) values.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "frames": [
+    {
+      "name": "status_pos",
+      "type": "STATUS_POS",
+      "sysid": 11,
+      "seq": 7,
+      "flags": 5,
+      "mode": 4,
+      "battery_pct": 87,
+      "east_m": -120.0,
+      "north_m": 348.0,
+      "sealed": "150b070457fc40aeb1d4b87b"
+    },
+    {
+      "name": "status_pos_unknown",
+      "type": "STATUS_POS",
+      "sysid": 1,
+      "seq": 255,
+      "flags": 6,
+      "mode": 0,
+      "battery_pct": null,
+      "east_m": null,
+      "north_m": null,
+      "sealed": "1601ff00ff8008004cf2bebb"
+    },
+    {
+      "name": "status_pos_saturated",
+      "type": "STATUS_POS",
+      "sysid": 2,
+      "seq": 3,
+      "flags": 0,
+      "mode": 6,
+      "battery_pct": 100,
+      "east_m": 4094.0,
+      "north_m": -4094.0,
+      "sealed": "10020306647ff8013bd95549"
+    },
+    {
+      "name": "status_aux",
+      "type": "STATUS_AUX",
+      "sysid": 12,
+      "seq": 8,
+      "flags": 13,
+      "mode": 6,
+      "battery_pct": 24,
+      "alt_m": 30.5,
+      "gps_fix": 3,
+      "hdop": 0.5,
+      "phase": 3,
+      "kits": 3,
+      "sealed": "2d0c0806183d1333c51b6be6"
+    },
+    {
+      "name": "status_aux_unknown",
+      "type": "STATUS_AUX",
+      "sysid": 12,
+      "seq": 9,
+      "flags": 0,
+      "mode": 0,
+      "battery_pct": null,
+      "alt_m": null,
+      "gps_fix": 0,
+      "hdop": null,
+      "phase": 0,
+      "kits": 0,
+      "sealed": "200c0900fffff000e1c86f9c"
+    },
+    {
+      "name": "ack",
+      "type": "ACK",
+      "sysid": 11,
+      "seq": 10,
+      "flags": 5,
+      "mode": 6,
+      "cmd": "RTL",
+      "result": "OK",
+      "cmd_id": 42,
+      "sealed": "350b0a06102a2b7ea8cf"
+    },
+    {
+      "name": "alert",
+      "type": "ALERT",
+      "sysid": 11,
+      "seq": 11,
+      "flags": 13,
+      "mode": 9,
+      "code": 1,
+      "arg": 9,
+      "sealed": "4d0b0b090109f8ee4821"
+    },
+    {
+      "name": "beacon",
+      "type": "BEACON",
+      "seq": 200,
+      "app_ok": true,
+      "slot_ms": 250,
+      "window_ms": 500,
+      "n_slots": 7,
+      "sealed": "8100c81932076a403951"
+    },
+    {
+      "name": "cmd_unicast",
+      "type": "CMD",
+      "seq": 201,
+      "target": 11,
+      "cmd": "HOLD",
+      "cmd_id": 5,
+      "sealed": "900bc902053c3e93ca"
+    },
+    {
+      "name": "cmd_all",
+      "type": "CMD",
+      "seq": 202,
+      "target": 0,
+      "cmd": "LAND",
+      "cmd_id": 6,
+      "sealed": "9000ca03061594433f"
+    },
+    {
+      "name": "task_status",
+      "type": "TASK_STATUS",
+      "sysid": 12,
+      "seq": 20,
+      "flags": 7,
+      "mode": 4,
+      "task_id": 513,
+      "phase": 6,
+      "reason": 0,
+      "kits": 1,
+      "sealed": "570c140402010601de9fe54f"
+    },
+    {
+      "name": "task_status_aborted",
+      "type": "TASK_STATUS",
+      "sysid": 12,
+      "seq": 21,
+      "flags": 5,
+      "mode": 9,
+      "task_id": 65535,
+      "phase": 11,
+      "reason": 6,
+      "kits": 0,
+      "sealed": "550c1509ffff6b00c99d0269"
+    },
+    {
+      "name": "report",
+      "type": "REPORT",
+      "sysid": 1,
+      "seq": 30,
+      "flags": 7,
+      "mode": 4,
+      "report_seq": 300,
+      "track_id": 4097,
+      "east_m": 48.3,
+      "north_m": -12.5,
+      "sigma_m": 1.2,
+      "confidence": 87,
+      "n_obs": 14,
+      "multiplicity": 2,
+      "age_s": 3,
+      "sealed": "67011e04012c100101e3ff830c570e2355f34441"
+    },
+    {
+      "name": "report_edges",
+      "type": "REPORT",
+      "sysid": 1,
+      "seq": 31,
+      "flags": 7,
+      "mode": 4,
+      "report_seq": 65535,
+      "track_id": 0,
+      "east_m": -3276.7,
+      "north_m": 3276.7,
+      "sigma_m": 25.5,
+      "confidence": 100,
+      "n_obs": 255,
+      "multiplicity": 15,
+      "age_s": 15,
+      "sealed": "67011f04ffff000080017fffff64ffffede5e3b7"
+    },
+    {
+      "name": "ack_goto",
+      "type": "ACK",
+      "sysid": 11,
+      "seq": 12,
+      "flags": 5,
+      "mode": 4,
+      "cmd": "GOTO",
+      "result": "OK",
+      "cmd_id": 7,
+      "sealed": "350b0c045007e2fcceef"
+    },
+    {
+      "name": "goto",
+      "type": "GOTO",
+      "seq": 203,
+      "target": 11,
+      "cmd_id": 7,
+      "east_m": 120.4,
+      "north_m": -35.0,
+      "alt_m": 25.5,
+      "sealed": "a00bcb0704b4fea200ff2b2db693"
+    },
+    {
+      "name": "task_start",
+      "type": "TASK",
+      "seq": 204,
+      "target": 12,
+      "abort": false,
+      "task_id": 513,
+      "target_id": 9,
+      "east_m": -40.2,
+      "north_m": 77.7,
+      "drop_alt_m": 8.0,
+      "expiry_s": 300,
+      "sealed": "b00ccc02010009fe6e03090050012c57be7f5a"
+    },
+    {
+      "name": "task_abort",
+      "type": "TASK",
+      "seq": 205,
+      "target": 12,
+      "abort": true,
+      "task_id": 513,
+      "target_id": 9,
+      "east_m": -40.2,
+      "north_m": 77.7,
+      "drop_alt_m": 8.0,
+      "expiry_s": 0,
+      "sealed": "b10ccd02010009fe6e03090050000023c01c3f"
+    },
+    {
+      "name": "target_ack",
+      "type": "TARGET_ACK",
+      "seq": 206,
+      "target": 1,
+      "report_seq": 300,
+      "target_id": 4,
+      "reason": 0,
+      "ack_state": 1,
+      "sealed": "c001ce012c000401000d5f89bc"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "bad_mac",
+      "sealed": "150b070457fc40aeb1d4b87a"
+    },
+    {
+      "name": "too_short",
+      "sealed": "150b070457fc"
+    },
+    {
+      "name": "too_long",
+      "sealed": "150b070457fc40ae00b1d4b87b"
+    },
+    {
+      "name": "unknown_type",
+      "sealed": "7001010000004f92c5ee"
+    },
+    {
+      "name": "wrong_length",
+      "sealed": "9001010186ca4cb1"
+    },
+    {
+      "name": "unknown_cmd",
+      "sealed": "90010109010866899d"
+    },
+    {
+      "name": "cmd_goto_code",
+      "sealed": "9001010501dcbda9cd"
+    },
+    {
+      "name": "over_sixteen_bytes",
+      "sealed": "6000000000000000000000000000000000ab0200eb"
+    },
+    {
+      "name": "report_short",
+      "sealed": "60000000000000000000000000000098ad5987"
+    }
+  ]
+}

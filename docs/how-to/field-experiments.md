@@ -14,7 +14,7 @@ This guide covers flying NIDAR swarm with real drones on a real field: setting u
 | Telemetry, goto, hold, RTL, land, group goto/RTL, add/remove drones, link diagnostics | Works. These are the same code paths as in SITL. |
 | Delivery to a chosen point (operator dispatch) | Works. The release is **open-loop**: the task reaches `RELEASED`, never `CONFIRMED`, because there are no slot sensors. |
 | Survey → target → automatic dispatch | Only with a **virtual casualty**: the simulated detector, fed with real coordinates in `air.yaml`. No camera detector exists yet. |
-| LoRa backup link | Not built. **If Wi-Fi is lost, ArduPilot's GCS failsafe (`FS_GCS`) takes over.** |
+| LoRa backup link | Works in SITL and with two real modules on one bench machine at SF8 / BW125 (`pixi run lora-e2e`); not yet flown. With Wi-Fi lost, the operator still sees each drone and can send RTL, HOLD, LAND, RESUME and goto; target reports, delivery tasks and delivery phases also go over LoRa, so drops continue. **If both links are lost, ArduPilot's GCS failsafe (`FS_GCS`) takes over.** |
 
 **A delivery drone arms and takes off by itself** when it accepts a task (`DeliveryBehaviour` → `arm_and_takeoff`). Never dispatch to a drone whose pad and propellers are not clear.
 
@@ -62,7 +62,7 @@ These are the values the SITL launcher uses (`sim/sitl_fleet.py`, `boot_params`)
 |---|---|---|
 | `SYSID_THISMAV` (`MAV_SYSID` on 4.7+) | The drone's `sysid` from `fleet.yaml` | The GCS matches drones by sysid |
 | `SERIALn_PROTOCOL` / `SERIALn_BAUD` | `2` (MAVLink 2) and your companion's baud, on the port wired to the companion | — |
-| `FS_GCS_ENABLE` | `1` (RTL) | Losing the GCS heartbeat means coming home, because there is no LoRa yet |
+| `FS_GCS_ENABLE` | `1` (RTL) | Losing the GCS heartbeat on both Wi-Fi and LoRa means coming home. While LoRa is up, `rs_air` relays the heartbeat. |
 | `FS_GCS_TIMEOUT` | `5` | — |
 | `RTL_ALT` (`RTL_ALT_M` on 4.7+) | The drone's `band_m` | Return in its own altitude band |
 | `SERVOn_FUNCTION` | `0` for each kit servo channel | `rs_air` drives it with `DO_SET_SERVO` |
@@ -154,6 +154,55 @@ pixi run -e air air --callsign D1 --fc udpin:127.0.0.1:14600 --config config-mys
 - Run both `mavlink-router` and `rs_air` as systemd services, so they restart if the companion reboots in the air.
 - `--state-dir` holds the payload write-ahead log. Keep it between flights: it records which slots have already fired.
 - **Before each sortie, after loading kits:** if `rs_air` thinks a slot was fired in an earlier flight, delete `~/rs-state/D1` while the drone is on the ground.
+
+### LoRa backup link
+
+One TarangConnect-LN module on the GCS (ROOT) and one on each drone's companion (SLAVE). See [ADR 0005](../adr/0005-lora-star-topology.md), [ADR 0006](../adr/0006-lora-mission-frames.md) and [protocol section 3](../reference/protocol.md#3-lora-backup-link-frames).
+
+1. **Build the driver** on each companion computer, and on the GCS for `tarang_cli`:
+
+   ```bash
+   pixi run lora-native
+   pixi run build
+   ```
+
+2. **Use the same radio settings everywhere.** Pick a channel, a PAN ID and a data rate for the site. Put them in `lora.module` in both `policy.yaml` (GCS) and `air.yaml` (each drone):
+
+   ```yaml
+   lora:
+     enabled: true
+     device: /dev/ttyUSB0
+     module: {data_rate: "SF8 / BW125", channel: "865.5", pan_id: "DE6E"}   # labels as tarang_cli info shows them
+   ```
+
+   - **Data rate:** use SF8 / BW125 or faster. A frame must fit in a 400 ms slot. At SF8 / BW125 the bench measured 240–290 ms per frame, from the serial write to the module's TX-done. The factory default SF12 / BW125 takes about 1 s and does not fit.
+   - **TX power:** on a bench, lower it (`power: "10"`). Two modules side by side at 22 dBm can overload each other's receivers.
+
+   - `rs_core` and `rs_air` write these settings to the module at start, and only when they differ.
+   - The role (ROOT or SLAVE) and `confirm` (off) are set by the program and cannot be configured.
+   - To check a module by hand: `build/debug/third_party/tarang/tarang_cli --port /dev/ttyUSB0 info` (see `--help`).
+
+3. **Generate one link key per site**, and set it on the GCS and on every drone, for example in the systemd unit's `Environment=`:
+
+   ```bash
+   python3 -c "import secrets; print(secrets.token_hex(16))"
+   ```
+
+   - `RS_LORA_KEY=<that hex>`. Never put the key in a config file or a log.
+   - A drone with a different key is ignored and counted as `rejected_mac` in `rsctl dump`.
+
+4. **Slots.** Each drone transmits in its own slot. The slot is `lora_slot` in `fleet.yaml`, or else the drone's index by sysid, so the default needs no setting. Fly only the drones in `fleet.yaml`.
+
+5. **Bench test before the field:** with both modules on one machine, run `pixi run lora-e2e --gcs-lora /dev/ttyUSB0 --air-lora /dev/ttyUSB1` with `RS_ARDUPILOT` set. It flies a SITL drone, cuts its Wi-Fi link, and brings it home over the real radios.
+
+When Wi-Fi drops, the drone's row in the UI shows `LORA_ONLY`:
+
+- Position (2 m steps), altitude, mode and battery arrive once per LoRa cycle (4 s with 7 drones), or every second cycle while the drone also sends target reports or delivery phases.
+- RTL, HOLD, LAND, RESUME and goto work. Goto needs the drone armed and in GUIDED; the answer shows as a status message.
+- Target reports, their acknowledgements, delivery tasks and aborts, and delivery phases work. A delivery drone flies a LoRa task at its own `band_m`. Drop points must be within 3276 m of the mission origin.
+- Parameters, mission upload and video do not.
+
+> In router mode, the relayed GCS heartbeat (sysid 255, compid 190) also reaches mavlink-router's GCS endpoint. `rs_air` relays only while it does not hear the GCS over Wi-Fi, so `rs_core` normally never sees it. If `rs_core` reports a duplicate GCS right after Wi-Fi comes back, this heartbeat is the cause, and the report clears within seconds.
 
 ## 3. Start the GCS
 

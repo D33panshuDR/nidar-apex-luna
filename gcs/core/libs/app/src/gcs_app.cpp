@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cstdlib>
 #include <fstream>
 
 #include <asio.hpp>
@@ -11,6 +13,9 @@
 
 #include "rs/common/text_file.hpp"
 #include "rs/comms/codecs.hpp"
+#include "rs/lora/codec.hpp"
+#include "rs/lora/hub.hpp"
+#include "rs/lora/radio.hpp"
 #include "rs/mavlink/tlog.hpp"
 
 namespace rs::app {
@@ -79,6 +84,9 @@ Status GcsApp::build() {
   gateway_ = std::make_unique<comms::CommsGateway>(*sched_, cfg.policy.comms, std::make_unique<comms::DefaultRoutingPolicy>(),
                                                    log_, *bus_, cfg.fleet.gcs_sysid, cfg.fleet.gcs_compid);
   if (tap_) gateway_->set_tap(tap_.get());
+  if (cfg.policy.lora.enabled) {
+    if (auto st = build_lora(); !st) return st;
+  }
   for (const auto& vc : cfg.fleet.vehicles) {
     if (auto st = bind_vehicle(vc); !st) return st;
   }
@@ -130,8 +138,57 @@ Status GcsApp::bind_vehicle(const VehicleConfig& vc) {
   auto* fp = faulty.get();
   std::vector<comms::AdapterBinding> b;
   b.push_back({std::move(faulty), std::make_unique<comms::RawMavlinkCodec>()});
+  comms::FaultyAdapter* lora_fp = nullptr;
+  if (lora_) {
+    const auto& f = opts_.config.fleet;
+    auto lora = std::make_unique<comms::FaultyAdapter>(lora_->make_adapter(vc.id.sysid, fmt::format("lora:{}", vc.callsign)),
+                                                       *sched_, 2000u + vc.id.sysid);
+    lora_fp = lora.get();
+    b.push_back({std::move(lora), std::make_unique<lora::LoraCodec>(f.origin, f.gcs_sysid, f.gcs_compid)});
+  }
   if (auto st = gateway_->add_peer({vc.id.sysid}, vc.callsign, std::move(b)); !st) return st;
   faulty_[vc.id.sysid] = fp;
+  if (lora_fp) lora_faulty_[vc.id.sysid] = lora_fp;
+  return ok();
+}
+
+namespace {
+// Beacon slot count: one past the highest slot any configured vehicle uses.
+uint8_t lora_slots(const FleetConfig& f) {
+  int n = 0;
+  for (const auto& vc : f.vehicles) n = std::max(n, f.lora_slot(vc) + 1);
+  return static_cast<uint8_t>(std::max(n, 1));
+}
+}  // namespace
+
+Status GcsApp::build_lora() {
+  const auto& pol = opts_.config.policy.lora;
+  const char* hex = std::getenv(pol.key_env.c_str());
+  if (!hex || !*hex) {
+    return fail(make_error(ErrorCode::kConfig, "LoRa is enabled but its key is not set").with("env", pol.key_env));
+  }
+  auto key = lora::parse_key(hex);
+  if (!key) return fail(std::move(key.error()).with("env", pol.key_env));  // the error never contains the key itself
+  auto log = log_->child({{"module", "lora"}});
+  std::unique_ptr<lora::ILoraRadio> radio;
+  constexpr std::string_view kSim = "sim:";
+  if (pol.device.starts_with(kSim)) {
+    const std::string_view port_text = std::string_view(pol.device).substr(kSim.size());
+    uint16_t base = 0;
+    const auto [end, ec] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), base);
+    if (ec != std::errc{} || end != port_text.data() + port_text.size() || base < 1024 || base > 65000) {
+      return fail(make_error(ErrorCode::kConfig, "lora.device sim:<base_port> needs a port 1024..65000").with("device", pol.device));
+    }
+    radio = lora::make_udp_sim_radio(*io_, base, [this] {
+      std::vector<uint8_t> ids;
+      for (const auto& [id, f] : lora_faulty_) ids.push_back(id);
+      return ids;
+    }, log);
+  } else {
+    radio = lora::make_tarang_radio(*sched_, pol.device, pol.module, log);
+  }
+  lora_ = std::make_unique<lora::LoraHub>(*sched_, std::move(radio), *key, pol, log);
+  lora_->set_slots(lora_slots(opts_.config.fleet));
   return ok();
 }
 
@@ -180,6 +237,7 @@ Status GcsApp::add_vehicle(VehicleConfig vc, const std::string& actor) {
   } else {
     runtime_configs_.push_back(std::move(vc));
     const VehicleConfig& ref = runtime_configs_.back();
+    if (lora_) lora_->set_slots(std::max(lora_->slots(), static_cast<uint8_t>(opts_.config.fleet.lora_slot(ref) + 1)));
     if (auto st = bind_vehicle(ref); !st) {
       runtime_configs_.pop_back();
       return st;
@@ -348,6 +406,11 @@ Status GcsApp::adopt_sysid(VehicleId old, uint8_t next, bool save, const Actor& 
   auto link = faulty_.extract(old.sysid);
   link.key() = next;
   faulty_.insert(std::move(link));
+  if (lora_faulty_.contains(old.sysid)) {
+    // The hub's adapter stays keyed by the old sysid until rs_core restarts; LoRa for this drone is lost till then.
+    log_->warn("LoRa link of a renumbered drone works again only after rs_core restarts",
+               {{"old_sysid", std::to_string(old.sysid)}, {"sysid", std::to_string(next)}});
+  }
   runtime_configs_.push_back(v->config());
   VehicleConfig& vc = runtime_configs_.back();
   vc.id = {next};
@@ -434,6 +497,7 @@ std::string GcsApp::fleet_yaml() const {
         << YAML::Key << "udp_port" << YAML::Value << c.udp_port << YAML::Key << "band_m" << YAML::Value << c.band_m
         << YAML::Key << "pad_cell" << YAML::Value << YAML::Flow << YAML::BeginSeq << c.pad_row << c.pad_col << YAML::EndSeq;
     if (!c.udp_remote.empty()) out << YAML::Key << "udp_remote" << YAML::Value << c.udp_remote;
+    if (c.lora_slot) out << YAML::Key << "lora_slot" << YAML::Value << *c.lora_slot;
     if (!c.kits.empty()) {
       out << YAML::Key << "kits" << YAML::Value << YAML::BeginSeq;
       for (const auto& k : c.kits) {
@@ -639,6 +703,10 @@ GcsApp::~GcsApp() { stop(); }
 
 Status GcsApp::start() {
   if (running_) return ok();
+  if (lora_) {
+    // Not fatal: a missing module is reported and retried; the GCS still flies over IP.
+    if (auto st = lora_->start(); !st) log_->error("LoRa radio not started; retrying in the background", {{"error", st.error().describe()}});
+  }
   if (auto st = gateway_->start(); !st) return st;
   start_discovery();
   fleet_changed();
@@ -677,6 +745,7 @@ void GcsApp::stop() {
       discovery_->sock.close(ec);
     }
     gateway_->stop();
+    if (lora_) lora_->stop();
     if (tlog_) tlog_->flush();
     done->set_value();
   });
@@ -721,22 +790,33 @@ void GcsApp::rebuild_snapshot() {
 }
 
 Status GcsApp::inject_fault(std::string_view vehicle, std::string_view transport, comms::FaultConfig f, std::string actor) {
-  if (!transport.empty() && transport != "ip" && transport != "all") {
-    return fail(make_error(ErrorCode::kNotImplemented, "only the ip transport exists in this build").with("transport", std::string(transport)));
+  const bool all = transport.empty() || transport == "all";
+  if (!all && transport != "ip" && transport != "lora") {
+    return fail(make_error(ErrorCode::kInvalidArgument, "transport must be ip, lora or all").with("transport", std::string(transport)));
+  }
+  if (transport == "lora" && !lora_) {
+    return fail(make_error(ErrorCode::kNotImplemented, "LoRa is not enabled in this run").with("transport", std::string(transport)));
   }
   auto vs = fleet_->resolve(vehicle);
   if (!vs) return fail(vs.error());
   for (auto* v : *vs) {
-    auto it = faulty_.find(v->config().id.sysid);
-    if (it == faulty_.end()) continue;
-    it->second->set_faults(f);
+    bool hit = false;
+    for (auto* links : {&faulty_, &lora_faulty_}) {
+      if (!all && (links == &lora_faulty_) != (transport == "lora")) continue;
+      auto it = links->find(v->config().id.sysid);
+      if (it == links->end()) continue;
+      it->second->set_faults(f);
+      hit = true;
+    }
+    if (!hit) continue;
+    if (lora_ && (all || transport == "lora") && f.blackout && f.uplink) lora_->mute_beacons_until(f.until);
     auto e = make_event("FaultInjected", Severity::kWarn,
-                        fmt::format("{} link fault: loss {:.0f}% delay {} ms{}", v->config().callsign, f.loss_pct,
+                        fmt::format("{} {} link fault: loss {:.0f}% delay {} ms{}", v->config().callsign, all ? "all" : transport, f.loss_pct,
                                     std::chrono::duration_cast<std::chrono::milliseconds>(f.delay).count(),
                                     f.blackout ? " BLACKOUT" : ""));
     e.vehicle = v->config().callsign;
     e.actor = actor;
-    e.details = {{"loss_pct", f.loss_pct}, {"blackout", f.blackout}, {"uplink", f.uplink}, {"downlink", f.downlink},
+    e.details = {{"transport", all ? "all" : std::string(transport)}, {"loss_pct", f.loss_pct}, {"blackout", f.blackout}, {"uplink", f.uplink}, {"downlink", f.downlink},
                  {"delay_ms", std::chrono::duration_cast<std::chrono::milliseconds>(f.delay).count()}};
     bus_->publish(std::move(e));
   }
@@ -745,6 +825,8 @@ Status GcsApp::inject_fault(std::string_view vehicle, std::string_view transport
 
 void GcsApp::clear_faults(std::string actor) {
   for (auto& [id, f] : faulty_) f->clear_faults();
+  for (auto& [id, f] : lora_faulty_) f->clear_faults();
+  if (lora_) lora_->mute_beacons_until({});
   heartbeat_->set_suppressed(false);
   auto e = make_event("FaultsCleared", Severity::kInfo, "all link faults cleared");
   e.actor = std::move(actor);
@@ -757,6 +839,7 @@ nlohmann::json GcsApp::dump() const {
   j["run_dir"] = opts_.run_dir.string();
   j["mission"] = to_string(commander_->mission_state());
   j["comms"] = gateway_->dump();
+  if (lora_) j["lora"] = lora_->dump();
   j["failsafe"] = failsafe_->dump();
   j["gcs_heartbeat_suppressed"] = heartbeat_->suppressed();
   for (const auto& v : fleet_->all()) j["vehicles"][v->config().callsign] = v->dump();

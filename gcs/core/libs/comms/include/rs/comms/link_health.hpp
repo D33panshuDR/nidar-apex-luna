@@ -38,6 +38,7 @@ class LinkHealthMonitor {
     uint64_t expected{0};
     uint64_t received{0};
   };
+  double down_after_s() const;
   const CommsPolicy& policy_;
   Transport transport_;
   std::string adapter_name_;
