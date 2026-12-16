@@ -558,6 +558,32 @@ TEST_F(ApiTest, UpsertTargetAndAutoDispatchShowOnBoard) {
   EXPECT_EQ(b.targets(0).status(), "CONFIRMED");
 }
 
+TEST_F(ApiTest, SetModuleRejectsAnUnknownModuleAndANonScout) {
+  boot(true, 24640);
+  auto tgt = pb::TargetService::NewStub(ch);
+  pb::SetModuleRequest r;
+  r.set_vehicle("D1");
+  r.set_enable(true);
+
+  r.set_module("lidar");
+  grpc::ClientContext c1;
+  pb::CommandAck a1;
+  ASSERT_TRUE(tgt->SetModule(&c1, r, &a1).ok());
+  EXPECT_FALSE(a1.accepted());
+
+  r.set_module("survey");  // D1 is a delivery drone: it has no survey pipeline
+  grpc::ClientContext c2;
+  pb::CommandAck a2;
+  ASSERT_TRUE(tgt->SetModule(&c2, r, &a2).ok());
+  EXPECT_FALSE(a2.accepted());
+
+  r.set_vehicle("S9");  // unknown vehicle
+  grpc::ClientContext c3;
+  pb::CommandAck a3;
+  ASSERT_TRUE(tgt->SetModule(&c3, r, &a3).ok());
+  EXPECT_FALSE(a3.accepted());
+}
+
 TEST_F(ApiTest, UpsertTargetWithZeroIdIsRejected) {
   boot(true, 24593);
   auto tgt = pb::TargetService::NewStub(ch);

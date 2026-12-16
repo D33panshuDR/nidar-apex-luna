@@ -19,6 +19,7 @@ Examples:
   rsctl goto-group scouts -35.3632 149.1652 --spacing 8
   rsctl board                      rsctl dispatch D1 -35.3632 149.1652 --target 4
   rsctl auto on                    rsctl abort-task 3
+  rsctl detection S1 on|off        (start/stop a scout's camera, detector, geotagging and video)
   rsctl -y route start S1 --end rtl -- -35.3630,149.1650 -35.3635,149.1655,25,3
   rsctl route ls                   rsctl route pause 2 | resume 2 | cancel 2
 """
@@ -195,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--expiry", type=int, default=0)
     a = sub.add_parser("abort-task", help="abort a delivery task"); a.add_argument("task_id", type=int)
     a = sub.add_parser("auto", help="automatic dispatch by rs_mission"); a.add_argument("state", choices=["on", "off"])
+    a = sub.add_parser("detection", help="start/stop a scout's detection and geotagging pipeline (and its video)")
+    a.add_argument("vehicle"); a.add_argument("state", choices=["on", "off"])
     rt = sub.add_parser("route", help="waypoint following"); rts = rt.add_subparsers(dest="rcmd", required=True)
     a = rts.add_parser("start", help="fly waypoints (put -- before negative coordinates)")
     a.add_argument("vehicle"); a.add_argument("waypoints", nargs="+", type=parse_waypoint, metavar="LAT,LON[,ALT[,HOLD]]")
@@ -331,13 +334,20 @@ def run(args) -> int:
         for k in b.tasks:
             print(f"task {k.task_id:<4} {k.vehicle:<4} target {k.target_id:<4} {k.phase:<11} {k.reason}")
         for m in b.modules:
-            print(f"rs_air {m.vehicle:<4} {m.role:<8} health 0x{m.health:02x} up {m.uptime_s}s age {m.age_s:.1f}s")
+            line = f"rs_air {m.vehicle:<4} {m.role:<8} health 0x{m.health:02x} up {m.uptime_s}s age {m.age_s:.1f}s"
+            if m.role == "survey" or m.want:
+                line += f"  pipeline {'ON' if m.state & 1 else 'off'}{', running' if m.state & 2 else ''}"
+                if m.want:
+                    line += f"  [asked {m.want}: {'confirmed' if m.want_confirmed else f'pending, sent {m.want_attempts}x'}]"
+            print(line)
     elif c == "dispatch":
         print(f"task {g.dispatch(args.vehicle, args.lat, args.lon, args.target, args.drop_alt, args.expiry)}")
     elif c == "abort-task":
         _print_ack(g.abort_delivery(args.task_id), args.json)
     elif c == "auto":
         _print_ack(g.set_auto_dispatch(args.state == "on"), args.json)
+    elif c == "detection":
+        _print_ack(g.set_module(args.vehicle, "survey", args.state == "on"), args.json)
     elif c == "route":
         _route(g, args)
     elif c == "loglevel":

@@ -64,14 +64,14 @@ PARAM_RENAMES: dict[str, tuple[str, float]] = {
 class MavlinkFci:
     def __init__(self, url: str, target_sysid: int, origin: LatLon, companion_sysid: int | None = None,
                  clock: Callable[[], float] = time.monotonic, ack_timeout_s: float = 1.5,
-                 gcs_sysid: int = GCS_SYSID) -> None:
+                 gcs_sysid: int = GCS_SYSID, baud: int = 115200) -> None:
         self.target = target_sysid
         self.gcs_sysid = gcs_sysid
         self.frame = LocalFrame(origin)
         self.clock = clock
         self.ack_timeout = ack_timeout_s
         src = companion_sysid or target_sysid
-        self.conn = mavutil.mavlink_connection(url, source_system=src, source_component=COMPANION_COMP,
+        self.conn = mavutil.mavlink_connection(url, baud=baud, source_system=src, source_component=COMPANION_COMP,
                                                dialect="ardupilotmega")
         # Swap in the rescueswarm dialect (a superset) so RS_* messages decode on this connection too.
         self.conn.mav = mav.MAVLink(self.conn, srcSystem=src, srcComponent=COMPANION_COMP)

@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include "fake_autopilot.hpp"
 #include "fake_vehicle.hpp"
 #include "rs/app/mission_desk.hpp"
@@ -236,6 +238,105 @@ TEST_F(MissionDeskTest, DispatchIsRefusedWhileTheDroneStandsOutsideTheGeofence) 
   ASSERT_FALSE(r);
   EXPECT_EQ(r.error().code, ErrorCode::kOutsideFence);
   EXPECT_TRUE(pipe.sent.empty());
+}
+
+// ---- survey pipeline command (RS_MODULE_COMMAND) -------------------------------------------------------------
+
+namespace {
+mavlink_message_t survey_status(uint8_t sysid, uint8_t state, uint8_t health = 0x03) {
+  mavlink_message_t m;
+  mavlink_msg_rs_module_status_pack(sysid, 191, &m, 120, 100, 1 /*survey*/, health, state);
+  return m;
+}
+}  // namespace
+
+TEST_F(MissionDeskTest, SurveyStartIsSentAtOnceToTheScout) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+
+  const auto sent = pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND);
+  ASSERT_EQ(sent.size(), 1u);
+  mavlink_rs_module_command_t c;
+  mavlink_msg_rs_module_command_decode(&sent[0], &c);
+  EXPECT_EQ(c.target_system, 1);
+  EXPECT_EQ(c.module, 1);
+  EXPECT_EQ(c.enable, 1);
+  EXPECT_EQ(types(), std::vector<std::string>{"SurveyCommand"});
+  EXPECT_EQ(events[0].vehicle, "S1");
+}
+
+TEST_F(MissionDeskTest, SurveyCommandToADeliveryDroneOrAnUnknownOneIsRejected) {
+  EXPECT_EQ(desk->set_survey("D1", true, "op").error().code, ErrorCode::kInvalidArgument);
+  EXPECT_EQ(desk->set_survey("S9", true, "op").error().code, ErrorCode::kNotFound);
+  EXPECT_TRUE(pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).empty());
+}
+
+TEST_F(MissionDeskTest, UnconfirmedSurveyCommandIsResentEverySecondAndNeverGivenUp) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+
+  sched.advance(10min);  // the drone is unreachable for ten minutes
+
+  EXPECT_GE(pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).size(), 600u);
+  const auto w = desk->module_want(1);
+  ASSERT_TRUE(w);
+  EXPECT_FALSE(w->confirmed);
+  EXPECT_TRUE(w->enable);
+}
+
+TEST_F(MissionDeskTest, SurveyCommandLandsWhenTheDroneIsReachableAgain) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+  sched.advance(90s);                                // network down: only retries
+  const size_t before = pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).size();
+
+  pipe.deliver(survey_status(1, 0b00));              // the drone is back, still off: not confirmed
+  EXPECT_FALSE(desk->module_want(1)->confirmed);
+  pipe.deliver(survey_status(1, 0b11));              // it applied the command: on and running
+
+  EXPECT_TRUE(desk->module_want(1)->confirmed);
+  sched.advance(30s);
+  EXPECT_EQ(pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).size(), before);  // confirmed: nothing more is sent
+  const auto t = types();
+  EXPECT_EQ(std::count(t.begin(), t.end(), "SurveyPipeline"), 1);  // exactly one confirmation event
+}
+
+TEST_F(MissionDeskTest, ConfirmedSurveyStateIsNotReassertedAfterTheDroneRebooted) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+  pipe.deliver(survey_status(1, 0b11));
+  const size_t sent = pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).size();
+  events.clear();
+
+  pipe.deliver(survey_status(1, 0b00));              // the Jetson rebooted: back to the starting state
+  sched.advance(20s);
+
+  EXPECT_EQ(pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).size(), sent);
+  ASSERT_FALSE(events.empty());
+  EXPECT_EQ(events.back().type, "SurveyPipeline");
+  EXPECT_EQ(events.back().severity, Severity::kWarn);
+}
+
+TEST_F(MissionDeskTest, NewerSurveyCommandReplacesAnUnconfirmedOlderOne) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+  ASSERT_TRUE(desk->set_survey("S1", false, "op"));
+  pipe.sent.clear();
+
+  sched.advance(2s);
+
+  const auto sent = pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND);
+  ASSERT_FALSE(sent.empty());
+  mavlink_rs_module_command_t c;
+  mavlink_msg_rs_module_command_decode(&sent.back(), &c);  // decode zero-fills what MAVLink 2 trimmed off the wire
+  EXPECT_EQ(c.enable, 0);
+  EXPECT_FALSE(desk->module_want(1)->enable);
+}
+
+TEST_F(MissionDeskTest, ForgettingAVehicleDropsItsPendingSurveyCommand) {
+  ASSERT_TRUE(desk->set_survey("S1", true, "op"));
+
+  desk->forget(1);
+  pipe.sent.clear();
+  sched.advance(5s);
+
+  EXPECT_TRUE(pipe.sent_of(MAVLINK_MSG_ID_RS_MODULE_COMMAND).empty());
+  EXPECT_FALSE(desk->module_want(1));
 }
 
 }  // namespace rs::app

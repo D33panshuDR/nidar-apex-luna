@@ -6,6 +6,10 @@
 //  * dispatch(vehicle, target)     -> RS_DELIVERY_TASK, re-sent each second until the drone answers
 //  * RS_DELIVERY_STATUS            -> task phase + DeliveryPhase event (correlation id "task-<id>")
 //  * RS_MODULE_STATUS              -> per-drone rs_air health for the connection-debug panel
+//  * set_survey(vehicle, on)       -> RS_MODULE_COMMAND (survey pipeline on/off), re-sent each second with no give-up
+//                                     until the drone's status shows the requested state: a network drop or a GCS
+//                                     restart never loses a command, and a confirmed state is never re-asserted (a
+//                                     rebooted drone stays in its starting state)
 //
 // Wire values (phases, reasons, health bits) mirror shared/py/rs_common/protocol.py and docs/protocol.md.
 
@@ -94,6 +98,16 @@ struct ModuleRow {
   TimePoint last_rx{};
 };
 
+/// What the operator last asked of a scout's survey pipeline (RS_MODULE_COMMAND), and whether the drone confirmed it.
+struct ModuleWant {
+  bool enable{false};
+  uint32_t seq{0};
+  bool confirmed{false};
+  int send_attempts{0};
+  std::string actor;
+  int64_t since_unix_ms{0};
+};
+
 struct DispatchRequest {
   std::string vehicle;     // callsign or sysid of one delivery drone
   uint32_t target_id{0};
@@ -119,6 +133,11 @@ class MissionDesk {
   /// @brief Insert or replace a fused target (rs_mission is the author). id must be > 0.
   [[nodiscard]] Status upsert_target(TargetRow t, const std::string& actor);
   void set_auto_dispatch(bool on, const std::string& actor);
+  /// @brief Switch a scout's survey pipeline (camera, detector, geotagging, video) on or off. The command is re-sent
+  /// every second until the drone's RS_MODULE_STATUS confirms it, however long that takes. Fails for an unknown
+  /// vehicle or one that is not a scout. A newer command replaces an unconfirmed older one.
+  [[nodiscard]] Status set_survey(const std::string& vehicle, bool on, const std::string& actor);
+  std::optional<ModuleWant> module_want(uint8_t sysid) const;
   /// The vehicle's unfinished delivery task, if any (a vehicle with one cannot fly a route).
   std::optional<uint32_t> active_task(uint8_t sysid) const;
   /// Returns the id of the vehicle's running route, if any; dispatch refuses such a vehicle. Set by GcsApp.
@@ -130,7 +149,10 @@ class MissionDesk {
   const std::deque<TargetReportRow>& reports() const { return reports_; }
   std::optional<ModuleRow> module(uint8_t sysid) const;
   /// Forget a removed vehicle's module status (its tasks stay for the record).
-  void forget(uint8_t sysid) { modules_.erase(sysid); }
+  void forget(uint8_t sysid) {
+    modules_.erase(sysid);
+    module_want_.erase(sysid);
+  }
 
   void tick();  // 1 Hz: re-sends unanswered tasks / aborts. Public for tests.
 
@@ -142,6 +164,7 @@ class MissionDesk {
   void on_delivery_status(const comms::InboundMessage& in);
   void on_module_status(const comms::InboundMessage& in);
   void send_task(TaskRow& t, bool abort);
+  void send_module_command(uint8_t sysid, ModuleWant& w);
   std::string callsign(uint8_t sysid) const;
   int64_t now_unix_ms() const;
 
@@ -160,6 +183,8 @@ class MissionDesk {
   std::map<uint32_t, TaskRow> tasks_;
   std::deque<TargetReportRow> reports_;
   std::map<uint8_t, ModuleRow> modules_;
+  std::map<uint8_t, ModuleWant> module_want_;
+  uint32_t next_module_seq_{1};
   std::vector<comms::Subscription> subs_;
   std::unique_ptr<PeriodicTimer> timer_;
 };

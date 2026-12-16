@@ -228,7 +228,54 @@ void MissionDesk::send_task(TaskRow& t, bool abort) {
   }
 }
 
+std::optional<ModuleWant> MissionDesk::module_want(uint8_t sysid) const {
+  auto it = module_want_.find(sysid);
+  if (it == module_want_.end()) return std::nullopt;
+  return it->second;
+}
+
+Status MissionDesk::set_survey(const std::string& vehicle, bool on, const std::string& actor) {
+  const auto* v = fleet_.find(vehicle);
+  if (!v) return fail(make_error(ErrorCode::kNotFound, "unknown vehicle").with("vehicle", vehicle));
+  const auto& vc = v->config();
+  if (vc.role != VehicleRole::kScout) {
+    return fail(make_error(ErrorCode::kInvalidArgument, "not a scout: only scouts have a survey pipeline")
+                    .with("vehicle", vc.callsign));
+  }
+  ModuleWant w;
+  w.enable = on;
+  w.seq = next_module_seq_++;
+  w.actor = actor;
+  w.since_unix_ms = now_unix_ms();
+  auto e = make_event("SurveyCommand", Severity::kWarn,
+                      fmt::format("{}: survey pipeline {} requested by {}", vc.callsign, on ? "START" : "STOP", actor));
+  e.vehicle = vc.callsign;
+  e.correlation_id = fmt::format("module-{}", w.seq);
+  e.details = {{"enable", on}, {"cmd_seq", w.seq}, {"actor", actor}};
+  events_.publish(std::move(e));
+  auto& slot = module_want_[vc.id.sysid] = w;
+  send_module_command(vc.id.sysid, slot);
+  return ok();
+}
+
+void MissionDesk::send_module_command(uint8_t sysid, ModuleWant& w) {
+  mavlink_message_t m;
+  mavlink_msg_rs_module_command_pack(sysid_, compid_, &m, w.seq, sysid, 1 /*survey pipeline*/, w.enable ? 1 : 0);
+  ++w.send_attempts;
+  if (auto r = pipe_.send({sysid}, m, {comms::MessageClass::kTaskCommand, 2000ms, false, fmt::format("module-{}", w.seq)}); !r) {
+    // The link is down: keep the command, the next tick tries again. Silent after the first failures to keep logs usable.
+    if (w.send_attempts <= 3 || w.send_attempts % 60 == 0) {
+      log_->warn("module command send failed (will keep retrying)",
+                 {{"sysid", std::to_string(sysid)}, {"attempts", std::to_string(w.send_attempts)}, {"error", r.error().describe()}});
+    }
+  }
+}
+
 void MissionDesk::tick() {
+  // Unconfirmed module commands: re-sent every second, no give-up, until the drone reports the requested state.
+  for (auto& [sysid, w] : module_want_) {
+    if (!w.confirmed) send_module_command(sysid, w);
+  }
   for (auto& [id, t] : tasks_) {
     const bool waiting_start = t.phase == DeliveryPhase::kPending;
     const bool waiting_abort = t.abort_requested && !is_final(t.phase) && t.phase != DeliveryPhase::kAborted &&
@@ -287,7 +334,30 @@ void MissionDesk::on_module_status(const comms::InboundMessage& in) {
   auto& m = modules_[in.msg.sysid];
   const bool first = m.sysid == 0;
   const uint8_t old_health = m.health;
+  const uint8_t old_state = m.state;
   m = {in.msg.sysid, s.role, s.health, s.state, s.uptime_s, s.version, sched_.now()};
+  if (s.role == 1) {  // survey drone: state bit 0 = pipeline switched on, bit 1 = its process is running
+    auto it = module_want_.find(in.msg.sysid);
+    if (it != module_want_.end() && !it->second.confirmed && ((s.state & 1) != 0) == it->second.enable) {
+      it->second.confirmed = true;
+      auto e = make_event("SurveyPipeline", Severity::kInfo,
+                          fmt::format("{}: survey pipeline {} confirmed by the drone after {} sends", callsign(in.msg.sysid),
+                                      it->second.enable ? "ON" : "OFF", it->second.send_attempts));
+      e.vehicle = callsign(in.msg.sysid);
+      e.correlation_id = fmt::format("module-{}", it->second.seq);
+      e.details = {{"enable", it->second.enable}, {"cmd_seq", it->second.seq}, {"attempts", it->second.send_attempts}};
+      events_.publish(std::move(e));
+    } else if (!first && (old_state & 3) != (s.state & 3) &&
+               (it == module_want_.end() || it->second.confirmed)) {
+      // The drone changed on its own: rebooted (back to the starting state), or the pipeline crashed or came back.
+      auto e = make_event("SurveyPipeline", Severity::kWarn,
+                          fmt::format("{}: survey pipeline state changed on the drone: {}{}", callsign(in.msg.sysid),
+                                      (s.state & 1) ? "ON" : "OFF", (s.state & 2) ? ", running" : ", not running"));
+      e.vehicle = callsign(in.msg.sysid);
+      e.details = {{"state", s.state}, {"uptime_s", s.uptime_s}};
+      events_.publish(std::move(e));
+    }
+  }
   if (first || old_health != s.health) {
     auto e = make_event("ModuleHealth", Severity::kInfo,
                         fmt::format("{} rs_air health {:#04x} (fc {}, gcs {}, detector {}, payload {})", callsign(in.msg.sysid),

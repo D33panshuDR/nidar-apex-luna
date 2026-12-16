@@ -17,6 +17,19 @@ def test_parse_common_commands():
     assert a.kind == "gps_loss" and a.duration == 30
 
 
+def test_detection_command_parses_and_the_client_builds_the_module_request():
+    a = build_parser().parse_args(["detection", "S1", "on"])
+    assert (a.cmd, a.vehicle, a.state) == ("detection", "S1", "on")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["detection", "S1", "maybe"])
+    from rs.v1 import targets_pb2
+
+    r = targets_pb2.SetModuleRequest(vehicle="S1", module="survey", enable=True)
+    assert (r.vehicle, r.module, r.enable) == ("S1", "survey", True)
+    m = targets_pb2.ModuleStatus(want="on", want_confirmed=False, want_attempts=3)
+    assert (m.want, m.want_confirmed, m.want_attempts) == ("on", False, 3)
+
+
 def test_generated_protos_importable():
     from rs.v1 import common_pb2, dev_pb2
 

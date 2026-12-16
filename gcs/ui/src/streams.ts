@@ -7,7 +7,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { api, type StreamStats, type VehicleInfo } from "./api";
 
-type RoleFilter = "all" | "scout" | "delivery";
+type RoleFilter = "connected" | "all" | "scout" | "delivery";
 
 /** Decoder settings per grid size: fewer pixels and frames when the tiles are small. */
 export function outputFor(tiles: number, focused: boolean): { maxHeight: number; fps: number } {
@@ -35,6 +35,10 @@ interface Tile {
   pending: ArrayBuffer | null;   // newest frame waiting while the previous one decodes
   drawing: boolean;
   openError: string | null;
+  got: number;                   // frames received from the decoder
+  drawn: number;                 // frames drawn on the canvas
+  drawError: string | null;      // why the last frame could not be drawn (a tile must never fail silently)
+  lastDraw: number;              // Date.now() of the last frame drawn
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
@@ -49,7 +53,8 @@ export class StreamsView {
   private fleet: VehicleInfo[] = [];
   private visible = false;
   private focused: string | null = null;
-  private filter: RoleFilter = "all";
+  private filter: RoleFilter = "connected";   // default: only the drones that are connected to this GCS
+  private connected = new Set<string>();
   private statsTimer: number | null = null;
   private readonly grid: HTMLElement;
   private readonly summary: HTMLElement;
@@ -88,6 +93,15 @@ export class StreamsView {
     this.layout();
   }
 
+  /** Callsigns of the drones whose link to the core is up (from telemetry, 1 Hz). Tiles follow them. */
+  setConnected(callsigns: Iterable<string>): void {
+    const next = new Set(callsigns);
+    if (next.size === this.connected.size && [...next].every((c) => this.connected.has(c))) return;
+    this.connected = next;
+    if (this.focused && this.filter === "connected" && !next.has(this.focused)) this.focused = null;
+    if (this.filter === "connected") this.layout();
+  }
+
   show(): void {
     this.visible = true;
     this.layout();
@@ -104,7 +118,8 @@ export class StreamsView {
 
   private shown(): Tile[] {
     const all = this.fleet.map((v) => this.tiles.get(v.callsign)).filter((t): t is Tile => !!t)
-      .filter((t) => this.filter === "all" || t.info.role === this.filter);
+      .filter((t) => this.filter === "all" ? true
+        : this.filter === "connected" ? this.connected.has(t.info.callsign) : t.info.role === this.filter);
     return this.focused ? all.filter((t) => t.info.callsign === this.focused) : all;
   }
 
@@ -117,7 +132,10 @@ export class StreamsView {
     this.grid.replaceChildren(...shown.map((t) => t.el));
     if (shown.length === 0) {
       this.grid.append(el("div", "streams-empty muted",
-        this.fleet.length ? "No drones match the filter." : "No drones in the fleet yet. Add drones on the Operations tab."));
+        !this.fleet.length ? "No drones in the fleet yet. Add drones on the Operations tab."
+          : this.filter === "connected" ? "No drone is connected to the GCS yet. A video tile appears here as soon as a drone connects; "
+            + "choose \"all fleet\" to see every tile, even for drones that are offline."
+          : "No drones match the filter."));
     }
     for (const t of this.tiles.values()) t.el.classList.toggle("focused", t.info.callsign === this.focused);
     if (!this.visible) return;
@@ -144,7 +162,7 @@ export class StreamsView {
     tileEl.append(head, view, stats);
     tileEl.title = "Click to show this drone alone; click again to go back to the grid";
     const t: Tile = { info: v, el: tileEl, canvas, overlay, badge, stats, open: false, opening: null, port: null,
-      pending: null, drawing: false, openError: null };
+      pending: null, drawing: false, got: 0, drawn: 0, drawError: null, lastDraw: 0, openError: null };
     tileEl.addEventListener("click", () => {
       this.focused = this.focused === v.callsign ? null : v.callsign;
       this.layout();
@@ -179,8 +197,16 @@ export class StreamsView {
     await api.streamClose(t.info.callsign).catch((e: unknown) => this.report(`${t.info.callsign} video: ${String(e)}`));
   }
 
-  private onFrame(t: Tile, buf: ArrayBuffer): void {
+  private onFrame(t: Tile, raw: ArrayBuffer): void {
     if (!t.open) return;
+    // Tauri delivers raw bytes as an ArrayBuffer; tolerate an array of numbers too, and say so if it is neither.
+    const buf: ArrayBuffer | null = raw instanceof ArrayBuffer ? raw
+      : Array.isArray(raw) ? new Uint8Array(raw as unknown as number[]).buffer : null;
+    t.got += 1;
+    if (buf === null) {
+      t.drawError = `frame payload is ${Object.prototype.toString.call(raw)}, not bytes`;
+      return;
+    }
     if (t.drawing) {
       t.pending = buf; // drop older undrawn frames: show the newest picture, never a backlog
       return;
@@ -193,8 +219,14 @@ export class StreamsView {
       }
       t.canvas.getContext("2d")?.drawImage(img, 0, 0);
       img.close();
+      t.drawn += 1;
+      t.lastDraw = Date.now();
+      t.drawError = null;
       t.overlay.classList.add("hidden");
-    }).catch(() => { /* a damaged frame: skip it */ }).finally(() => {
+    }).catch((e: unknown) => {
+      t.drawError = `${String(e)} (${buf.byteLength} bytes)`;
+      console.error(`video ${t.info.callsign}: cannot draw a frame:`, e);
+    }).finally(() => {
       t.drawing = false;
       const next = t.pending;
       t.pending = null;
@@ -234,11 +266,19 @@ export class StreamsView {
       if (s.source) parts.push(`from ${s.source}`);
       if (s.last_packet_age_s !== null && s.state !== "live") parts.push(`last packet ${s.last_packet_age_s.toFixed(1)} s ago`);
       if (s.error && s.state !== "live") parts.push(s.error);
+      if (t.got > 0) parts.push(`${t.drawn}/${t.got} frames drawn`);
+      if (t.drawError) parts.push(`draw error: ${t.drawError}`);
       t.stats.textContent = parts.join(" · ");
     } else {
       t.stats.textContent = port ? `udp ${port}` : "";
     }
-    if (state !== "live") {
+    if (Date.now() - t.lastDraw < 2500) {
+      t.overlay.classList.add("hidden");   // frames are being drawn: never show "no signal" over a live picture
+    } else if (state === "live" && t.got > 0 && t.drawn === 0) {
+      // Frames arrive but none can be drawn: say so instead of the stale "no signal" text.
+      t.overlay.classList.remove("hidden");
+      t.overlay.textContent = `frames arrive but cannot be drawn${t.drawError ? `: ${t.drawError}` : ""}`;
+    } else if (state !== "live") {
       t.overlay.classList.remove("hidden");
       t.overlay.textContent = state === "stalled" ? "signal lost" : state === "error" ? "receiver error"
         : `no signal${port ? ` on udp ${port}` : ""}`;

@@ -2,13 +2,18 @@
 
 This guide is for anyone changing how scouts find and locate people: adding a camera driver, integrating a person detector, or tuning accuracy. It covers how a detection becomes a confirmed target, where the code lives, the two stubs you replace (`StubCamera`, `StubDetector`), and how to test from unit tests to SITL.
 
-**Today only the simulated detector finds people.** `survey.detector: camera` runs the real camera pipeline end to end, but with stubs: no frames, no detections, and the scout's `rs_air` health line shows "✗ detector" (UI vehicle panel; in `rsctl board`, bit `0x04` of `health` is clear).
+**On the real scouts the detector is `nidar_pipeline`** (`uav/edge`, C++, TensorRT on the Jetson), selected with `survey.detector: pipeline`. It detects people on the GPU, tags each frame with the vehicle pose interpolated at the frame's capture time, and sends one datagram per frame to `rs_air` on localhost ([protocol, section 5](../reference/protocol.md#5-pipeline-datagrams-nidar_pipeline--rs_air-scout-only)). `rs_air` projects and tracks as below. How to set it up and fly it: [fly-the-scout-detector.md](fly-the-scout-detector.md).
+
+`survey.detector: camera` is the older Python seam (a `Camera` and a `Detector` inside `rs_air`). It still has stubs only: no frames, no detections, and the health line shows "✗ detector" (UI vehicle panel; in `rsctl board`, bit `0x04` of `health` is clear). The Jetson cannot use it for the real model: JetPack 4.6's TensorRT only has Python 3.6 bindings, and `rs_air` runs on Python 3.12.
 
 ## How a detection becomes a target
 
 ```
-scout companion computer (rs_air, survey role)                                        GCS
- Camera.grab() ─▶ Frame ─▶ Detector.detect() ─▶ PixelDetection (u, v, conf)
+scout companion computer                                                              GCS
+ nidar_pipeline (C++): camera ─▶ TensorRT detector ─▶ pose at capture time ─▶ UDP datagram
+                                                    │
+ rs_air (survey role): PipelineFrameSource ─────────┤  (survey.detector: pipeline)
+              or Camera.grab() ─▶ Frame ─▶ Detector.detect() ─▶ PixelDetection (u, v, conf)
                                                     │  + FC pose (position, attitude)
                                                     ▼
                                 ground_fix(): pixel ray ∩ ground plane ─▶ FrameDetection (east/north, sigma, conf)
@@ -24,9 +29,10 @@ scout companion computer (rs_air, survey role)                                  
 ```
 
 1. **Each survey frame** (`camera.detect_fps`, default 2 Hz): `SurveyBehaviour.step` takes the flight controller (FC) pose and calls the frame source. It does this only while armed and above `survey.min_alt_m`.
-2. **Frame source** (`FrameSource`): pose in, ground detections out. Two implementations:
+2. **Frame source** (`FrameSource`): pose in, ground detections out. Three implementations:
+   - `PipelineFrameSource`: the newest `nidar_pipeline` datagram; projects with the pose **in the datagram** (capture time), not the FC pose passed in (which is 0.1-0.3 s later; at 10 m/s that is 1-3 m of error). Used on real scouts.
    - `SimFrameSource`: projects configured ground-truth people through the camera model with pose noise. Used in SITL.
-   - `CameraFrameSource`: `Camera` + `Detector` + `ground_fix`. Used on real drones.
+   - `CameraFrameSource`: `Camera` + `Detector` + `ground_fix` in Python (stubs).
 3. **Ground projection** (`ground_fix`): intersects the pixel's ray with a flat ground plane at home altitude. It gives each fix a `sigma_m` built from GNSS, attitude, altitude, timing and pixel errors (`PoseUncertainty`). Pixels further than `survey.max_off_nadir_deg` from straight down are dropped.
 4. **Tracker** (`LocalTracker`): associates fixes across frames in ground coordinates. It reports a track once it has 2 hits (or 1 hit at confidence ≥ 0.85), and again whenever the track improves.
 5. **Report and fusion:**
@@ -38,6 +44,9 @@ scout companion computer (rs_air, survey role)                                  
 
 | Path | What it holds | Change it when |
 |---|---|---|
+| `uav/edge/` | `nidar_pipeline` (C++/CUDA/TensorRT): camera source, MAVLink pose reader, GPU detector, pose interpolation, `--publish-udp`; probes, unit tests, LEAF-YOLO ONNX models, Makefile and run scripts. See [fly-the-scout-detector.md](fly-the-scout-detector.md). | Changing the detector, camera or pose timing. |
+| `uav/rs_air/geotag/pipeline_source.py` | `PipelineFrameSource`: datagram parsing, attitude conversion (ENU/FLU quaternion → NED/FRD Euler), box → pixel, `ground_fix`, health. | Changing the datagram or how a box becomes a ground point. |
+| `sim/fake_pipeline.py`, `sim/run_jetson_e2e.py`, `sim/jetson/` | SITL stand-in for the pipeline (same datagrams) and the Jetson SITL test. | With every datagram change. |
 | `uav/rs_air/geotag/camera.py` | `Frame`, the `Camera` protocol, `StubCamera`. | **Adding a camera driver.** |
 | `uav/rs_air/geotag/detector.py` | `PixelDetection`, the `Detector` protocol, `StubDetector`. | **Integrating a detector model.** |
 | `uav/rs_air/geotag/camera_source.py` | `CameraFrameSource`: grab → age check → detect → confidence filter → `ground_fix`. | Changing what happens between a frame and a ground fix. |
@@ -65,11 +74,17 @@ All optional. The defaults are in `rs_common/config.py`.
 | `camera.width_px`, `camera.height_px` | 1920, 1080 | Frame size the driver must deliver. Frames of another size are refused, because the intrinsics depend on it. |
 | `camera.hfov_deg` | 66 | Horizontal field of view; gives the focal length in pixels. |
 | `camera.detect_fps` | 2 | Frames per second the survey loop processes. |
-| `camera.mount_roll_deg`, `mount_pitch_deg`, `mount_yaw_deg` | 0 | Camera-to-body rotation. 0 = looking straight down, image top towards the nose. |
-| `survey.detector` | `sim` | `sim`, `camera` (Camera + Detector) or `none`. |
+| `camera.mount_roll_deg`, `mount_pitch_deg`, `mount_yaw_deg` | 0 | Camera-to-body rotation. 0 = looking straight down, image top towards the nose. Positive pitch tilts the view forward: the scouts' oblique camera is `mount_pitch_deg: 45` (range ±80). |
+| `camera.fx_px`, `fy_px`, `cx_px`, `cy_px` | unset | Calibrated intrinsics of the delivered frame. Unset: `fx = fy` from `hfov_deg`, principal point at the centre. |
+| `survey.detector` | `sim` | `pipeline` (the scout's `nidar_pipeline`), `sim`, `camera` (Python Camera + Detector stubs) or `none`. |
+| `survey.pipeline_listen` | `127.0.0.1:14600` | `pipeline` only: UDP address the datagrams arrive on (`nidar_pipeline --publish-udp`). |
+| `survey.pipeline_classes` | `[0, 1]` | `pipeline` only: model classes that are people (LEAF-YOLO VisDrone: 0 pedestrian, 1 people). |
+| `survey.contact_point` | `center` | `pipeline` only: pixel projected per box. `center` from straight down; `bottom` (bottom centre = the feet) for an oblique camera, where the box centre sits about half a body height behind the feet. |
+| `survey.pipeline_max_age_s` | 1.0 | `pipeline` only: skip a frame that arrives later than this after capture. The pose is the capture-time pose, so this only limits how stale a track update may be. |
+| `survey.pipeline_stale_s` | 2.0 | `pipeline` only: no datagram for this long clears the DETECTOR health bit. |
 | `survey.min_alt_m` | 5 | No geotagging below this height (takeoff, landing). |
 | `survey.max_off_nadir_deg` | 55 | Pixels further from straight down are not projected; their error grows quickly. |
-| `survey.min_confidence` | 0.3 | `camera` only: detections below this are ignored. |
+| `survey.min_confidence` | 0.3 | `camera` and `pipeline`: detections below this are ignored. |
 | `survey.max_frame_age_s` | 0.3 | `camera` only: frames older than this when grabbed are dropped, because the pose has moved on. |
 | `survey.sim_targets`, `survey.sim_seed` | none, 0 | `sim` only: ground-truth people and the noise seed. |
 
@@ -102,10 +117,13 @@ Confirmation rules are in `config/mission.yaml` under `fusion`: `merge_radius_m`
 |---|---|---|
 | Unit | `pixi run pytest tests/air tests/mission` | Projection, tracker, camera glue and stubs, survey loop, health bits, fusion rules |
 | Lint and types | `pixi run lint` and `pixi run typecheck` | Includes `uav/rs_air` |
+| Pipeline source | `pixi run pytest tests/air/test_pipeline_source.py` | Datagram parsing, the C++ attitude convention, 45 deg mount, capture-time pose, health |
 | SITL end to end | `RS_ARDUPILOT=/path/to/ardupilot pixi run e2e` | Simulated detector → report → confirm → delivery (about 160 s) |
+| Jetson SITL | `pixi run jetson-e2e --jetson USER@HOST --gcs-host GCS_IP [--detector real]` | Drone side on the Jetson (SITL, rs_air, `fake_pipeline` or the real `nidar_pipeline`) → GCS here; error of every confirmed person ([fly-the-scout-detector.md](fly-the-scout-detector.md#test-in-sitl-on-the-jetson)) |
+| Pipeline (C++) | `make -C uav/edge test` (on the Jetson) | MAVLink parser, pose buffer, GPU kernels |
 | Bench (real camera) | See below | Driver, detector and projection on the hardware |
 
-There is no camera in SITL, so the end-to-end run always uses the simulated detector. Real-camera checks happen on the bench and in the field ([field-experiments.md](field-experiments.md), stage 6).
+There is no camera in SITL. `pixi run e2e` uses the simulated detector; `pixi run jetson-e2e` uses `sim/fake_pipeline.py`, which sends the pipeline's datagrams from SITL's pose, or the real `nidar_pipeline` on recorded images. Real-camera checks happen on the bench and in the field ([field-experiments.md](field-experiments.md), stage 6).
 
 **Bench check of projection.** This catches mount angle, axis or timestamp mistakes before flight. The survey loop only runs armed and above `survey.min_alt_m`, with the FC's altitude, so on the bench call `CameraFrameSource` directly with the measured pose:
 
@@ -140,7 +158,7 @@ There is no camera in SITL, so the end-to-end run always uses the simulated dete
 
 ## Not done yet
 
-- **Real camera driver and detector.** Both are stubs.
-- **Pose at capture time.** The current FC pose is used, and stale frames are dropped instead. A pose buffer interpolated at `Frame.t_capture` would remove the age limit.
+- **Python camera seam.** `Camera` and `Detector` are stubs; the real detector is `nidar_pipeline` (`survey.detector: pipeline`).
+- **Pose at capture time** exists only on the pipeline path (the C++ pose buffer). The `camera` and `sim` sources use the current FC pose.
 - **Flat-ground assumption.** People are located on a plane at home altitude. On slopes, the error grows with height difference × tan(off-nadir).
 - **Lens distortion.** `CameraModel` is a pinhole with the principal point at the image centre. Calibrate and undistort pixels before `ground_fix` if the lens needs it.

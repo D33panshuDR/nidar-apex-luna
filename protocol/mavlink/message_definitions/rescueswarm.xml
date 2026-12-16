@@ -77,7 +77,14 @@
       <field type="uint16_t" name="version">rs_air version (major*100 + minor).</field>
       <field type="uint8_t" name="role">1 survey, 2 delivery.</field>
       <field type="uint8_t" name="health">Bit 0 FC link ok, bit 1 GCS heard, bit 2 detector ok, bit 3 payload ok, bit 4 LoRa ok.</field>
-      <field type="uint8_t" name="state">Module state machine state (role specific).</field>
+      <field type="uint8_t" name="state">Module state (role specific). Survey: bit 0 = the operator switched the survey pipeline on (camera, detector, geotagging, video), bit 1 = its process is running. Delivery: the delivery phase.</field>
+    </message>
+    <message id="52508" name="RS_MODULE_COMMAND">
+      <description>GCS to companion: switch a module on or off. Level-triggered and idempotent: the GCS re-sends it until RS_MODULE_STATUS.state shows the requested state, and a drone that already is in that state changes nothing.</description>
+      <field type="uint32_t" name="cmd_seq">GCS command counter (correlation id in all logs).</field>
+      <field type="uint8_t" name="target_system">Companion system id.</field>
+      <field type="uint8_t" name="module">1 survey pipeline (camera, detector, geotagging, video).</field>
+      <field type="uint8_t" name="enable">0 stop, 1 start.</field>
     </message>
   </messages>
 </mavlink>

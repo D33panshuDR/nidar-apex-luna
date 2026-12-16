@@ -28,6 +28,7 @@ from rs_common.protocol import (
     DeliveryPhase,
     DeliveryReason,
     Health,
+    ModuleId,
     deg_to_e7,
     e7_to_deg,
     new_mavlink,
@@ -37,6 +38,7 @@ from .delivery.behaviour import DeliveryBehaviour, DeliveryTask
 from .delivery.hardware import DeliveryHardware
 from .delivery.payload import PayloadController
 from .fc.base import FcState, FlightController
+from .geotag.pipeline_supervisor import PipelineSupervisor
 from .geotag.survey import FrameSource, SurveyBehaviour, TargetReport
 from .link import GcsLink
 from .store import StateStore
@@ -50,7 +52,8 @@ class Agent:
     def __init__(self, vehicle: FleetVehicle, cfg: AirConfig, frame: LocalFrame, fc: FlightController,
                  link: GcsLink, store: StateStore, clock: Callable[[], float], unix_time: Callable[[], float],
                  frame_source: FrameSource | None = None, hardware: DeliveryHardware | None = None,
-                 wifi_dbm: Callable[[], float | None] | None = None) -> None:
+                 wifi_dbm: Callable[[], float | None] | None = None,
+                 survey_supervisor: PipelineSupervisor | None = None) -> None:
         self.vehicle = vehicle
         self.cfg = cfg
         self.frame = frame
@@ -64,10 +67,12 @@ class Agent:
         self._next_hb = 0.0
         self._next_status = 0.0
         self._next_delivery_status = 0.0
+        self.survey_supervisor = survey_supervisor
         self.survey: SurveyBehaviour | None = None
         self.delivery: DeliveryBehaviour | None = None
         if self.role is AirRole.SURVEY:
-            self.survey = SurveyBehaviour(cfg, frame, frame_source, self._send_report, unix_time)
+            self.survey = SurveyBehaviour(cfg, frame, frame_source, self._send_report, unix_time,
+                                         gcs_ok=lambda: clock() - link.last_gcs_rx < GCS_HEARD_S)
         else:
             if hardware is None:
                 raise ValueError("delivery role needs delivery hardware")
@@ -84,6 +89,8 @@ class Agent:
         self.fc.poll()
         now = self.clock()
         fcs = self.fc.state()
+        if self.survey_supervisor is not None:
+            self.survey_supervisor.tick(now)
         if self.survey is not None:
             self.survey.step(fcs, now)
         if self.delivery is not None:
@@ -128,8 +135,23 @@ class Agent:
                                 expiry_s=float(msg.expiry_s), slot=None if msg.slot == 255 else msg.slot)
             logger.info("delivery task received", extra={"task_id": task.task_id, "target_id": task.target_id})
             self.delivery.start(task, self.fc.state(), now)
+        elif t == "RS_MODULE_COMMAND" and msg.target_system == self.vehicle.sysid:
+            self._on_module_command(msg, now)
         elif t == "RS_TARGET_ACK" and msg.target_system == self.vehicle.sysid and self.survey is not None:
             self.survey.on_ack(msg.report_seq, msg.target_id, msg.state)
+
+    def _on_module_command(self, msg: Any, now: float) -> None:
+        """The operator's Start/Stop of the survey pipeline. Idempotent: the GCS re-sends it until our status shows it."""
+        if msg.module != ModuleId.SURVEY_PIPELINE or self.survey is None:
+            logger.warning("module command not applicable to this drone", extra={"module_id": msg.module, "role": self.role.name})
+            return
+        if self.survey_supervisor is None:
+            logger.warning("survey pipeline is not supervised by rs_air (survey.supervise_pipeline is false): "
+                           "command ignored", extra={"enable": msg.enable, "cmd_seq": msg.cmd_seq})
+            return
+        if bool(msg.enable) != self.survey_supervisor.wanted:
+            logger.info("survey pipeline command", extra={"enable": bool(msg.enable), "cmd_seq": msg.cmd_seq})
+        self.survey_supervisor.set_wanted(bool(msg.enable), now)
 
     # ------------------------------------------------------------ air -> GCS
     def _send_report(self, r: TargetReport) -> None:
@@ -144,7 +166,10 @@ class Agent:
         self.link.send(self._enc.rs_delivery_status_encode(task_id, int(phase), kits, int(reason)))
 
     def _send_module_status(self, fcs: FcState, now: float) -> None:
-        state = int(self.delivery.phase) if self.delivery is not None else 0
+        if self.delivery is not None:
+            state = int(self.delivery.phase)
+        else:   # survey: bit 0 = switched on by the operator (memory only), bit 1 = the pipeline process is running
+            state = self.survey_supervisor.state() if self.survey_supervisor is not None else 0
         self.link.send(self._enc.rs_module_status_encode(int(now - self._started), RS_AIR_VERSION, int(self.role),
                                                          int(self.health(fcs, now)), state))
         level = self.wifi_dbm() if self.wifi_dbm is not None else None

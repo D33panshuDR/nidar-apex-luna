@@ -11,6 +11,7 @@ It is for the team developing and flying the system. Design: [docs/explanation/a
 | `rs_planning` | `gcs/planning/` | Python. Plans per-drone waypoint routes (area coverage) for `rs_core` to fly. |
 | UI | `gcs/ui/` | Tauri desktop app for the operator. |
 | `rs_air` | `uav/rs_air/` | Python. Runs on each drone's companion computer: geotagging (scouts) or delivery (delivery drones). |
+| `nidar_pipeline` | `uav/edge/` | C++/CUDA. The scouts' person detector on the Jetson: camera, TensorRT LEAF-YOLO, pose at capture time; feeds `rs_air`. |
 | Protocols | `protocol/` | MAVLink `rescueswarm` dialect and gRPC `rs.v1` protos. See [docs/reference/protocol.md](docs/reference/protocol.md). |
 
 ## Prerequisites
@@ -23,6 +24,7 @@ It is for the team developing and flying the system. Design: [docs/explanation/a
   - the WebKitGTK 4.1 and GTK 3 development packages from your distribution.
 - For simulation: an ArduPilot tree with `build/sitl/bin/arducopter` built. Point `RS_ARDUPILOT` at it.
 - On a drone's companion computer (`linux-64` or `linux-aarch64`): only pixi. Use the slim `air` environment: `pixi install -e air`. See [field-experiments.md](docs/how-to/field-experiments.md#companion-computer).
+- On a scout's Jetson (JetPack 4.6): also JetPack's CUDA, TensorRT and GStreamer. `uav/edge/setup_jetson.sh` installs pixi and builds the detector; no sudo.
 
 ## Install
 
@@ -70,6 +72,12 @@ Waypoint routes and planning (`pixi run plan`, `pixi run sim-routes`): [docs/how
 
 Geotagging (camera driver, detector, projection, fusion): [docs/how-to/work-on-geotagging.md](docs/how-to/work-on-geotagging.md).
 
+Short version of every task (install, run, troubleshoot): [docs/USER_MANUAL.md](docs/USER_MANUAL.md). Components, data flow and how to extend the scout detection: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+How to start and operate the GCS (the screen, a normal mission, abort procedures): [docs/how-to/operate-the-gcs.md](docs/how-to/operate-the-gcs.md).
+
+The scouts' Jetson detector: set-up, wiring, the SITL test on the Jetson (`pixi run jetson-e2e`) and flying: [docs/how-to/fly-the-scout-detector.md](docs/how-to/fly-the-scout-detector.md).
+
 Delivery (kit sensors, release mechanism, drop-zone check, dispatch): [docs/how-to/work-on-delivery.md](docs/how-to/work-on-delivery.md).
 
 Sending a drone MAVLink commands by hand, like the MAVProxy command line (the Console tab, `pixi run rsctl console S1`): [docs/how-to/use-the-mavlink-console.md](docs/how-to/use-the-mavlink-console.md).
@@ -87,6 +95,8 @@ Live video from the drones, the Streams tab, and a demo with a test video (`pixi
 | `pixi run ui-lint` | `cargo clippy -D warnings` for the Tauri backend |
 | `pixi run ui-test` | Rust unit tests of the Tauri backend |
 | `pixi run ui-test-ts` | Unit tests of the UI's TypeScript logic (Node) |
+| `make -C uav/edge test` | On a Jetson: `nidar_pipeline` unit tests (MAVLink parser, pose buffer, GPU kernels) |
+| `pixi run jetson-e2e --jetson USER@HOST --gcs-host IP` | SITL with the drone side on a Jetson ([guide](docs/how-to/fly-the-scout-detector.md#test-in-sitl-on-the-jetson)) |
 | `pixi run ui-test-video` | The video receiver's tests, including one that streams through real ffmpeg (needs ffmpeg) |
 
 ## Configuration

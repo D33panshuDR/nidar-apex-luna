@@ -742,6 +742,15 @@ class TargetSvc final : public pb::TargetService::Service {
     auto st = app_.call([&] { return app_.desk().abort(r->task_id(), a.name); });
     return ack_status(flat(st), ack);
   }
+  Status SetModule(ServerContext* ctx, const pb::SetModuleRequest* r, pb::CommandAck* ack) override {
+    const auto a = actor(ctx, true);
+    if (r->module() != "survey") {
+      return ack_status(rs::Status{fail(make_error(ErrorCode::kInvalidArgument, "unknown module (only \"survey\")")
+                                            .with("module", r->module()))}, ack);
+    }
+    auto st = app_.call([&] { return app_.desk().set_survey(r->vehicle(), r->enable(), a.name); });
+    return ack_status(flat(st), ack);
+  }
   Status SetAutoDispatch(ServerContext* ctx, const pb::AutoDispatchRequest* r, pb::CommandAck* ack) override {
     const auto a = actor(ctx, true);
     auto st = app_.call([&] { app_.desk().set_auto_dispatch(r->on(), a.name); });
@@ -809,16 +818,27 @@ class TargetSvc final : public pb::TargetService::Service {
     const auto now = std::chrono::steady_clock::now();  // same clock as the real scheduler
     for (const auto& v : app_.fleet().all()) {
       const auto m = desk.module(v->config().id.sysid);
-      if (!m) continue;
+      const auto want = desk.module_want(v->config().id.sysid);
+      if (!m && !want) continue;  // a drone that was never heard but has a pending command still gets an entry
       auto* o = b.add_modules();
       o->set_vehicle(v->config().callsign);
-      o->set_sysid(m->sysid);
-      o->set_role(m->role == 1 ? "survey" : m->role == 2 ? "delivery" : "unknown");
-      o->set_health(m->health);
-      o->set_state(m->state);
-      o->set_uptime_s(m->uptime_s);
-      o->set_version(m->version);
-      o->set_age_s(std::chrono::duration<double>(now - m->last_rx).count());
+      o->set_sysid(v->config().id.sysid);
+      if (m) {
+        o->set_role(m->role == 1 ? "survey" : m->role == 2 ? "delivery" : "unknown");
+        o->set_health(m->health);
+        o->set_state(m->state);
+        o->set_uptime_s(m->uptime_s);
+        o->set_version(m->version);
+        o->set_age_s(std::chrono::duration<double>(now - m->last_rx).count());
+      } else {
+        o->set_role("unknown");
+        o->set_age_s(-1);
+      }
+      if (want) {
+        o->set_want(want->enable ? "on" : "off");
+        o->set_want_confirmed(want->confirmed);
+        o->set_want_attempts(static_cast<uint32_t>(want->send_attempts));
+      }
     }
     return b;
   }

@@ -1,0 +1,18 @@
+[workspace]
+name = "nidar-sitl-build"
+# Tools to build ArduCopter SITL on a Jetson (JetPack 4.6, glibc 2.27); used by build_sitl.sh.
+channels = ["conda-forge"]
+platforms = ["linux-aarch64"]
+[dependencies]
+python = "3.11.*"
+pexpect = "*"
+future = "*"
+lxml = "*"
+setuptools = "<70"
+gxx = "12.*"
+gcc = "12.*"
+sysroot_linux-aarch64 = "2.17.*"
+[pypi-dependencies]
+empy = "==3.3.4"
+pymavlink = ">=2.4.41"
+dronecan = "*"

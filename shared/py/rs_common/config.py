@@ -131,10 +131,17 @@ class CameraConfig(_Strict):
     height_px: int = Field(1080, ge=240, le=8192)
     hfov_deg: float = Field(66.0, gt=10.0, lt=150.0)
     detect_fps: float = Field(2.0, gt=0.1, le=60.0)
-    # Camera-to-body rotation (deg): camera looks along body +z (down) at zero.
+    # Camera-to-body rotation (deg): camera looks along body +z (down) at zero. Positive pitch tilts the view
+    # forward: the scouts' oblique camera is mount_pitch_deg: 45.
     mount_roll_deg: float = Field(0.0, ge=-30, le=30)
-    mount_pitch_deg: float = Field(0.0, ge=-30, le=30)
+    mount_pitch_deg: float = Field(0.0, ge=-80, le=80)
     mount_yaw_deg: float = Field(0.0, ge=-180, le=180)
+    # Calibrated intrinsics in pixels of the delivered frame (GEO-06). Unset: fx = fy from hfov_deg and the
+    # principal point at the image centre.
+    fx_px: float | None = Field(None, gt=0)
+    fy_px: float | None = Field(None, gt=0)
+    cx_px: float | None = Field(None, ge=0)
+    cy_px: float | None = Field(None, ge=0)
 
     @property
     def fx(self) -> float:
@@ -147,13 +154,29 @@ class SimTarget(_Strict):
 
 
 class SurveyConfig(_Strict):
-    detector: Literal["sim", "camera", "none"] = "sim"   # camera = Camera + Detector (stubs until implemented)
+    # sim = simulated detector (SITL); pipeline = the scout's nidar_pipeline (uav/edge) over local UDP;
+    # camera = Camera + Detector in Python (stubs); none = no geotagging.
+    detector: Literal["sim", "pipeline", "camera", "none"] = "sim"
     sim_targets: tuple[SimTarget, ...] = ()
     sim_seed: int = 0
     max_off_nadir_deg: float = Field(55.0, gt=5, le=80)
     min_alt_m: float = Field(5.0, ge=0, le=100)   # do not geotag below this height (takeoff/landing)
     min_confidence: float = Field(0.3, ge=0, le=1)     # camera: ignore weaker detections
     max_frame_age_s: float = Field(0.3, gt=0, le=5)    # camera: drop frames older than this (pose has moved on)
+    # pipeline: nidar_pipeline datagrams (docs/reference/protocol.md section 5)
+    pipeline_listen: str = Field("127.0.0.1:14600", pattern=r"^[A-Za-z0-9.\-]+:[0-9]{1,5}$")
+    pipeline_classes: tuple[int, ...] = (0, 1)          # model classes that are people (LEAF-YOLO VisDrone: 0, 1)
+    contact_point: Literal["center", "bottom"] = "center"  # pixel projected: box centre, or bottom centre (feet)
+    pipeline_max_age_s: float = Field(1.0, gt=0, le=10)  # skip frames whose result arrives later than this
+    pipeline_stale_s: float = Field(2.0, gt=0, le=30)    # no datagram for this long: detector health bit clear
+    # pipeline: let rs_air start and stop the pipeline when the operator presses Start/Stop in the GCS (RS_MODULE_COMMAND).
+    # False = the pipeline is started by hand (uav/edge/run_scout.sh) and the GCS button has no effect.
+    supervise_pipeline: bool = False
+    pipeline_engine: str = "leaf-s-640x384"
+    pipeline_args: tuple[str, ...] = ()                  # extra nidar_pipeline options, mainly the camera (--cam-width ...)
+    pipeline_mavlink: str = "auto"                       # the pipeline's own Pixhawk link: auto, a device path, tcp:HOST:PORT
+    pipeline_stream: bool = True                         # send reference video to the GCS Streams tab (port 5600 + sysid)
+    pipeline_stream_opts: tuple[str, ...] = ()           # e.g. ("--stream-size", "320x180", "--stream-fps", "5")
 
 
 class DeliveryConfig(_Strict):

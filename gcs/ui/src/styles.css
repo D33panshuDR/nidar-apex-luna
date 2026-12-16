@@ -277,3 +277,8 @@ svg .wp text { fill: var(--text); font-size: 10px; font-weight: 600; text-anchor
 .stream-badge.live { color: var(--ok); }
 .stream-badge.stalled { color: var(--warn); background: var(--warn-tint); }
 .stream-badge.error { color: var(--bad); background: var(--bad-tint); }
+
+.badge { display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; border: 1px solid var(--line-strong); color: var(--muted, #8b949e); }
+.badge.on { background: var(--ok-tint); border-color: var(--ok); color: var(--ok); }
+.badge.wait { background: #2a2210; border-color: var(--warn); color: var(--warn); }
+.badge.off { background: transparent; }

@@ -4,7 +4,7 @@
 //    profile (the core enforces the same rule);
 //  * all text from the core or the vehicles goes in via textContent, never innerHTML.
 import { listen } from "@tauri-apps/api/event";
-import { api, describeError, MODULE_HEALTH, type Ack, type Board, type ConnectionInfo, type DeliveryTask,
+import { api, type ModuleStatus, describeError, MODULE_HEALTH, type Ack, type Board, type ConnectionInfo, type DeliveryTask,
   type MissionInfo, ROUTE_END, type Route, type RouteWaypoint, type RsEvent, type Target, type Telemetry, type TelemetryBatch,
   type VehicleCmd, type VehicleInfo } from "./api";
 import { FenceEditor } from "./fence";
@@ -465,6 +465,20 @@ function button(label: string, fn: () => void, cls = "btn"): HTMLButtonElement {
   return b;
 }
 
+/** The scout's Start/Stop pair: the badge shows the drone's real state; the button that would change nothing is greyed. */
+const det: { badge?: HTMLElement; start?: HTMLButtonElement; stop?: HTMLButtonElement } = {};
+function paintSurvey(m: ModuleStatus | undefined) {
+  if (!det.badge || !det.start || !det.stop) return;
+  const on = !!m && (m.state & 1) !== 0, running = !!m && (m.state & 2) !== 0;
+  const pending = !!m && m.want !== "" && !m.want_confirmed;
+  const [cls, text] = pending ? ["wait", m!.want === "on" ? "STARTING…" : "STOPPING…"]
+    : on && running ? ["on", "RUNNING"] : on ? ["wait", "STARTING…"] : running ? ["wait", "STOPPING…"] : ["off", m ? "OFF" : "NO DATA"];
+  det.badge.className = `badge ${cls}`;
+  det.badge.textContent = text;
+  det.start.disabled = !m || (on && !pending);
+  det.stop.disabled = !m || (!on && !running && !pending);
+}
+
 function buildPanel(v: Telemetry) {
   const id = v.callsign;
   const body = $("#sel-body");
@@ -539,6 +553,11 @@ function buildPanel(v: Telemetry) {
         if ((await ask(`FORCE DISARM ${id}? Motors stop immediately, even in the air.`)) === null) return;
         await send(`${id} force disarm`, () => api.vehicle({ kind: "disarm", vehicle: id, force: true, confirmed: true }));
       }, "btn danger")),
+    ...(v.role === "scout" ? [h("div", { cls: "row" }, "Detection & geotagging",
+      (det.badge = h("span", { cls: "badge off", textContent: "…" })),
+      (det.start = button("Start", () => void surveyCommand(id, true))),
+      (det.stop = button("Stop", () => void surveyCommand(id, false))),
+      h("span", { cls: "muted small", textContent: "camera, detector, geotag, video; keeps running if the network drops" }))] : []),
     h("div", { cls: "row" }, "Takeoff to", alt, "m",
       button("Takeoff", () => vehicleCmd(`${id} takeoff ${alt.value} m`, { kind: "takeoff", vehicle: id, alt_m: Number(alt.value) }, true))),
     h("div", { cls: "row" }, "Mode", modeSel,
@@ -744,6 +763,27 @@ function moduleText(m: { health: number; uptime_s: number; age_s: number }): str
   return `${bits} · up ${m.uptime_s} s · ${m.age_s.toFixed(1)} s ago`;
 }
 
+/** The survey pipeline of a scout (camera, detector, geotagging, video): its real state and the operator's last request. */
+function surveyText(m: ModuleStatus | undefined): string {
+  if (!m) return "not heard yet";
+  const on = (m.state & 1) !== 0, running = (m.state & 2) !== 0;
+  let t = on ? (running ? "ON · running" : "ON · starting…") : (running ? "stopping…" : "OFF");
+  if (m.want && !m.want_confirmed) {
+    t += ` · asked to ${m.want === "on" ? "START" : "STOP"}, waiting for the drone (sent ${m.want_attempts}×; it is re-sent until the drone confirms)`;
+  } else if (m.want && m.want_confirmed && (m.want === "on") !== on) {
+    t += " · the drone changed on its own (it restarted?): press Start again if you want it on";   // the GCS does not re-assert
+  } else if (!on && m.want === "") {
+    t += " · starting state (a reboot of the drone also returns here)";
+  }
+  return t;
+}
+
+async function surveyCommand(id: string, on: boolean) {
+  // Stopping detection on a drone in the air means no more people are found until Start is pressed again.
+  if (!on && vehicles.get(id)?.armed && (await ask(`${id} is armed. Stop detection and geotagging now? No people will be found until you press Start.`)) === null) return;
+  await send(`${id} detection ${on ? "start" : "stop"}`, () => api.target({ kind: "module", vehicle: id, module: "survey", on }), false);
+}
+
 function fillGoto() {
   if (!gotoInputs || !target || target.vehicle !== selected) return;
   gotoInputs.lat.value = target.lat.toFixed(7);
@@ -768,7 +808,9 @@ function updatePanel() {
     ["position", `${v.lat_deg.toFixed(7)}, ${v.lon_deg.toFixed(7)}`],
     ["last text", v.last_statustext || "–"],
     ["rs_air", (() => { const m = board.modules.find((x) => x.vehicle === v.callsign); return m ? moduleText(m) : "not heard"; })()],
+    ...(v.role === "scout" ? [["detection", surveyText(board.modules.find((x) => x.vehicle === v.callsign))] as [string, string]] : []),
   ];
+  paintSurvey(v.role === "scout" ? board.modules.find((x) => x.vehicle === v.callsign) : undefined);
   kvBox.replaceChildren(...kv.flatMap(([k, val]) => [h("div", { textContent: k }), h("div", { textContent: val })]));
   const r = document.getElementById("sel-reasons");
   if (r) r.textContent = v.health_reasons.length ? `health ${v.health}: ${v.health_reasons.join(", ")}` : "";
@@ -1117,6 +1159,7 @@ await listen<TelemetryBatch>("telemetry", ({ payload }) => {
   for (const v of payload.vehicles) vehicles.set(v.callsign, v);
   const ids = payload.vehicles.map((v) => v.callsign);
   for (const id of [...vehicles.keys()]) if (!ids.includes(id)) vehicles.delete(id);
+  streams.setConnected(payload.vehicles.filter((v) => v.connected).map((v) => v.callsign));
   if (ids.join() !== order.join()) { order = ids; renderGroup(); }
   if (!selected && order.length) select(order[0]);
   scheduleRender();

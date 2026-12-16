@@ -84,6 +84,7 @@ plan = { cmd = "python -m rs_planning", env = { PYTHONPATH = "py:shared/py:gcs/p
 sitl-fleet = "python sim/sitl_fleet.py --config config"
 fly-demo = { cmd = "python sim/p1_fly_fleet.py", env = { PYTHONPATH = "py" } }
 e2e = { cmd = "python sim/run_e2e.py", env = { PYTHONPATH = "py:shared/py:uav:gcs/mission" } }
+jetson-e2e = { cmd = "python sim/run_jetson_e2e.py", env = { PYTHONPATH = "py:shared/py:gcs/mission" } }
 sim-routes = { cmd = "python sim/run_routes.py", env = { PYTHONPATH = "py:shared/py:gcs/planning" }, depends-on = ["build"] }
 rsctl = { cmd = "python -m rsctl", env = { PYTHONPATH = "py" } }
 stream = { cmd = "python -m rs_air.stream", env = { PYTHONPATH = "py:shared/py:uav" } }

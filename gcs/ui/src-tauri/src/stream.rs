@@ -92,7 +92,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 pub fn decoder_args(out: Output) -> Vec<String> {
     let vf = format!("fps={},scale=-2:'min({},ih)'", out.fps, out.max_height);
     [
-        "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "65536",
+        "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "16384",
         "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0", "-an", "-vf", &vf, "-c:v", "mjpeg", "-q:v",
         "7", "-f", "image2pipe", "pipe:1",
     ]
