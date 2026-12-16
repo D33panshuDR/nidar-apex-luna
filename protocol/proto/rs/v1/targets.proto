@@ -64,7 +64,11 @@ message ModuleStatus {
   uint32 state = 5;
   uint32 uptime_s = 6;
   uint32 version = 7;
-  double age_s = 8;
+  double age_s = 8;                 // seconds since the last RS_MODULE_STATUS; -1 = never heard
+  // Survey pipeline command (scouts): what the operator asked for last and whether the drone confirmed it.
+  string want = 9;                  // "" = no command yet, "on" or "off"
+  bool want_confirmed = 10;         // the drone's status shows the requested state
+  uint32 want_attempts = 11;        // sends so far (re-sent every second until confirmed, however long it takes)
 }
 
 message Board {
@@ -87,6 +91,12 @@ message DispatchRequest {
 message DispatchAck { CommandAck ack = 1; uint32 task_id = 2; }
 message AbortDeliveryRequest { uint32 task_id = 1; }
 message AutoDispatchRequest { bool on = 1; }
+// Switch a module on a drone. Level-triggered: the core keeps sending until the drone's status confirms it.
+message SetModuleRequest {
+  string vehicle = 1;           // one scout (callsign or sysid)
+  string module = 2;            // "survey" = camera, detector, geotagging and video
+  bool enable = 3;
+}
 
 service TargetService {
   rpc GetBoard(Empty) returns (Board);
@@ -94,4 +104,5 @@ service TargetService {
   rpc DispatchDelivery(DispatchRequest) returns (DispatchAck);
   rpc AbortDelivery(AbortDeliveryRequest) returns (CommandAck);
   rpc SetAutoDispatch(AutoDispatchRequest) returns (CommandAck);
+  rpc SetModule(SetModuleRequest) returns (CommandAck);
 }

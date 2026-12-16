@@ -1,0 +1,25 @@
+# rs_air settings for the Jetson SITL test (sim/run_jetson_e2e.py): the scout's detector is nidar_pipeline
+# (or sim/fake_pipeline.py playing it), over local UDP. Camera = the scout's oblique camera.
+camera:
+  width_px: 1920
+  height_px: 1200
+  hfov_deg: 90              # NOMINAL: Arducam AR0234 stock 3.6 mm M12 lens (Arducam listing); lens/focus not confirmed
+  detect_fps: 10            # about the pipeline's rate
+  mount_pitch_deg: 45       # forward-looking oblique; the angle is not decided (see docs/how-to/fly-the-scout-detector.md)
+survey:
+  detector: pipeline
+  pipeline_listen: 127.0.0.1:14600
+  pipeline_classes: [0, 1]
+  contact_point: center
+  min_confidence: 0.3
+  # Offline test frames wait in nidar_pipeline's blocking queue (a live camera drops old frames instead), so results
+  # arrive 1+ s after "capture". config/scout keeps the 1.0 s limit.
+  pipeline_max_age_s: 5.0
+  max_off_nadir_deg: 70     # the 45 deg camera's top edge is ~62 deg off nadir
+  # Ground truth for sim/fake_pipeline.py and the error check in sim/run_jetson_e2e.py (rs_air ignores it
+  # with detector: pipeline).
+  sim_targets:
+    - {lat: -35.3627224, lon: 149.1656230}   # +35 m E, +60 m N of the pad
+    - {lat: -35.3624076, lon: 149.1649062}   # -30 m E, +95 m N of the pad
+    - {lat: -35.3620929, lon: 149.1660090}   # +70 m E, +130 m N of the pad
+    - {lat: -35.3618231, lon: 149.1653473}   # +10 m E, +160 m N of the pad

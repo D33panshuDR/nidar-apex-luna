@@ -1,0 +1,20 @@
+# rs_air settings for the Jetson SITL test where the GCS Start/Stop button runs the REAL pipeline on the webcam
+# (sim/jetson/scout_stack.sh --detector supervised). rs_air starts nidar_pipeline on RS_MODULE_COMMAND and stops it on
+# the next one; the pipeline reads the Pixhawk (here SITL's second serial port) and sends reference video to the GCS.
+camera:
+  width_px: 1280
+  height_px: 720
+  hfov_deg: 60
+  detect_fps: 10
+  mount_pitch_deg: 45
+survey:
+  detector: pipeline
+  pipeline_listen: 127.0.0.1:14600
+  contact_point: center
+  min_confidence: 0.3
+  max_off_nadir_deg: 70
+  supervise_pipeline: true
+  pipeline_engine: leaf-s-640x384
+  pipeline_args: ["--cam-device", "/dev/video0", "--cam-width", "1280", "--cam-height", "720", "--cam-fps", "30"]
+  pipeline_mavlink: "tcp:127.0.0.1:5762"
+  pipeline_stream: true

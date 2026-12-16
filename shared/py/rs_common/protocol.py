@@ -58,6 +58,19 @@ class DeliveryReason(IntEnum):
     ARM_FAILED = 9
 
 
+class ModuleId(IntEnum):
+    """RS_MODULE_COMMAND.module."""
+
+    SURVEY_PIPELINE = 1
+
+
+class SurveyState(IntFlag):
+    """RS_MODULE_STATUS.state of a survey drone."""
+
+    ON = 1 << 0       # the operator switched the survey pipeline on; held in memory only, a reboot clears it
+    RUNNING = 1 << 1  # the pipeline process is running
+
+
 class DeliveryAction(IntEnum):
     START = 0
     ABORT = 1

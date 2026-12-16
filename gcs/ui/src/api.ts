@@ -56,6 +56,8 @@ export interface TargetReport {
 }
 export interface ModuleStatus {
   vehicle: string; sysid: number; role: string; health: number; state: number; uptime_s: number; version: number; age_s: number;
+  /** Survey pipeline command: what the operator asked last ("" = nothing), whether the drone confirmed it, sends so far. */
+  want: string; want_confirmed: boolean; want_attempts: number;
 }
 export interface Board {
   targets: Target[]; tasks: DeliveryTask[]; reports: TargetReport[]; modules: ModuleStatus[]; auto_dispatch: boolean;
@@ -88,7 +90,8 @@ export interface SignalData { samples: SignalSample[]; bands: SignalBand[]; firs
 export type TargetCmd =
   | { kind: "dispatch"; vehicle: string; target_id: number; lat: number; lon: number; drop_alt_m?: number }
   | { kind: "abort"; task_id: number }
-  | { kind: "auto"; on: boolean };
+  | { kind: "auto"; on: boolean }
+  | { kind: "module"; vehicle: string; module: "survey"; on: boolean };
 
 /** rs_air health bits (RS_MODULE_STATUS.health), see docs/protocol.md. */
 /** One waypoint of a core route (rs.v1.Waypoint). */

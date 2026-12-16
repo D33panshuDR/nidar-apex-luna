@@ -16,3 +16,10 @@ py/rs/
 shared/py/rs_common/dialect/
 # test media (pixi run fetch-test-video)
 sim/media/
+# TensorRT engines are built on each Jetson (uav/edge/setup_jetson.sh)
+uav/edge/models/engines/
+# personal working logs (kept locally, not part of the shared docs)
+docs/MISTAKES.md
+docs/PROGRESS.md
+docs/TICKETS.md
+docs/decisions.md

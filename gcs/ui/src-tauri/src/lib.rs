@@ -806,9 +806,12 @@ struct TargetCmd {
     task_id: u32,
     #[serde(default)]
     on: bool,
+    #[serde(default)]
+    module: String,
 }
 
-/// Delivery commands: "dispatch", "abort" (a task) and "auto" (automatic dispatch by rs_mission).
+/// Delivery commands: "dispatch", "abort" (a task) and "auto" (automatic dispatch by rs_mission), and "module" (switch
+/// a scout's survey pipeline on or off; the core keeps sending it until the drone confirms).
 #[tauri::command]
 async fn target_command(core: CoreState<'_>, cmd: TargetCmd) -> Result<Value, String> {
     let corr = new_corr();
@@ -842,6 +845,11 @@ async fn target_command(core: CoreState<'_>, cmd: TargetCmd) -> Result<Value, St
                 .await
                 .map_err(status_err)?
                 .into_inner();
+            Ok(ack_json(ack, &corr))
+        }
+        "module" => {
+            let msg = pb::SetModuleRequest { vehicle: cmd.vehicle, module: cmd.module, enable: cmd.on };
+            let ack = c.set_module(core.request(msg, &corr)).await.map_err(status_err)?.into_inner();
             Ok(ack_json(ack, &corr))
         }
         other => Err(format!("unknown target command '{other}'")),

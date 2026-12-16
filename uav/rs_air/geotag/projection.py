@@ -54,10 +54,10 @@ class Pose:
 class CameraModel:
     def __init__(self, cfg: CameraConfig) -> None:
         self.cfg = cfg
-        self.fx = cfg.fx
-        self.fy = cfg.fx
-        self.cx = cfg.width_px / 2
-        self.cy = cfg.height_px / 2
+        self.fx = cfg.fx_px if cfg.fx_px is not None else cfg.fx
+        self.fy = cfg.fy_px if cfg.fy_px is not None else self.fx
+        self.cx = cfg.cx_px if cfg.cx_px is not None else cfg.width_px / 2
+        self.cy = cfg.cy_px if cfg.cy_px is not None else cfg.height_px / 2
         r_mount = rot_zyx(math.radians(cfg.mount_roll_deg), math.radians(cfg.mount_pitch_deg),
                           math.radians(cfg.mount_yaw_deg))
         self.R_bc = r_mount @ R_NOMINAL_BC

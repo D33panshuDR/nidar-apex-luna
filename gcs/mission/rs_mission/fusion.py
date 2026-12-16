@@ -73,6 +73,7 @@ class CandidateManager:
         self._track_owner: dict[tuple[int, int], int] = {}
         self._next = max(1, first_id)
         self.ignored_outside = 0
+        self._retired = 0
 
     def adopt(self, t: Target) -> None:
         """Take over a target that already exists in the core (rs_mission restarted)."""
@@ -88,8 +89,15 @@ class CandidateManager:
         tid = self._track_owner.get(key)
         if tid is not None and tid in self.targets:
             t = self.targets[tid]
-            if r.pos.dist(t.pos) > 2 * self.policy.merge_radius_m and len(t.tracks) > 1:
-                del t.tracks[key]  # the track drifted away from the cluster: detach it
+            if r.pos.dist(t.pos) > 2 * self.policy.merge_radius_m:
+                # The same (scout, track id) now reports far away: a new person that got the id of an old track (the
+                # scout restarted, or its ids wrapped), or a track that drifted off its cluster. Never let it drag the
+                # old target along (that would lose the person found first).
+                if len(t.tracks) > 1:
+                    del t.tracks[key]
+                else:   # its only evidence: keep it with the old target, under a retired key
+                    self._retired += 1
+                    t.tracks[(r.src, -self._retired)] = t.tracks.pop(key)
                 self._recompute(t)
                 tid = None
         if tid is None:

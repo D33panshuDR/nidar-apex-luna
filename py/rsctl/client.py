@@ -423,6 +423,16 @@ class Gcs:
     def set_auto_dispatch(self, on: bool) -> common.CommandAck:
         return self._command("auto-dispatch", self.targets.SetAutoDispatch, targets.AutoDispatchRequest(on=on), False, 0)
 
+    def set_module(self, vehicle: str, module: str, enable: bool) -> common.CommandAck:
+        """Switch a module on or off. ``module`` is "survey" (a scout's camera, detector, geotagging and video).
+
+        The core re-sends the command every second until the drone's status confirms it, however long that takes
+        (a network drop never loses it). The ack only says the core accepted it; ``board().modules`` shows the
+        confirmation (``want_confirmed``).
+        """
+        return self._command(f"module {module} {'on' if enable else 'off'}", self.targets.SetModule,
+                             targets.SetModuleRequest(vehicle=vehicle, module=module, enable=enable), False, 0)
+
     # ------------------------------------------------------------------ dev
     def inject_failsafe(self, v: str, kind: str, duration_s: float = 30):
         k = dev.FailsafeKind.Value(kind.upper())

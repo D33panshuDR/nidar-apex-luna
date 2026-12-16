@@ -94,3 +94,17 @@ def test_authorize_refuses_without_kits() -> None:
     d = authorize(target(), POLICY, BOUNDARY, kits_available=0)
 
     assert not d.confirm and "no kits" in d.reasons[0]
+
+
+def test_a_reused_track_id_far_away_does_not_drag_the_first_person_along() -> None:
+    """The scout restarted (or its ids wrapped): track 1 now reports a different person 50 m away."""
+    cm = CandidateManager(POLICY, BOUNDARY)
+    first = cm.on_report(rep(1, 1, 100, 100, n_obs=3))
+    second = cm.on_report(rep(1, 1, 150, 100, n_obs=2))
+
+    assert first is not None and second is not None and first.tid != second.tid
+    assert first.pos.dist(EN(100, 100)) < 0.01        # the first person stays where they were found
+    assert first.n_obs == 3                           # with the evidence already collected
+    assert second.pos.dist(EN(150, 100)) < 0.01 and second.n_obs == 2
+    third = cm.on_report(rep(1, 1, 150.5, 100, n_obs=4))
+    assert third is not None and third.tid == second.tid   # and the new id keeps updating the new person

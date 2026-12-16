@@ -1,0 +1,28 @@
+# rs_air settings for a real scout with the Jetson detector (uav/edge/run_scout.sh uses this directory).
+# The camera block must describe the frames nidar_pipeline delivers (run_scout.sh CAM_ARGS: AR0234 1920x1200 CSI).
+# hfov_deg and the mount angle are nominal until the flight camera is calibrated (intrinsics: fx_px, fy_px, cx_px,
+# cy_px, plus lens distortion, which the projection does not model yet; mount: fly over markers).
+# See docs/how-to/fly-the-scout-detector.md.
+camera:
+  width_px: 1920
+  height_px: 1200
+  hfov_deg: 90              # NOMINAL: Arducam AR0234 stock 3.6 mm M12 lens (Arducam listing); lens/focus not confirmed
+  detect_fps: 10            # about the pipeline's rate
+  mount_pitch_deg: 45       # forward-looking oblique; the angle is not decided (see docs/how-to/fly-the-scout-detector.md)
+survey:
+  detector: pipeline
+  pipeline_listen: 127.0.0.1:14600
+  pipeline_classes: [0, 1]  # LEAF-YOLO VisDrone: pedestrian, people
+  contact_point: bottom     # oblique camera: project the feet, not the box centre
+  min_confidence: 0.3
+  min_alt_m: 5
+  max_off_nadir_deg: 70     # the 45 deg camera's top edge is ~62 deg off nadir
+  pipeline_max_age_s: 1.0
+  pipeline_stale_s: 2.0
+  # The GCS Start/Stop button: rs_air starts nidar_pipeline (camera, detector, geotagging, video) on command and stops it
+  # on the next one. The "on" state lives in memory only, so a reboot of the Jetson returns to the starting state (off).
+  supervise_pipeline: true
+  pipeline_engine: leaf-s-640x384
+  pipeline_args: ["--cam-width", "1920", "--cam-height", "1200", "--cam-fps", "30", "--cam-flip", "0"]   # AR0234 on CSI
+  pipeline_mavlink: auto                                 # the Pixhawk's USB port
+  pipeline_stream: true                                  # reference video to the GCS Streams tab

@@ -9,6 +9,8 @@ The frame source is pluggable (``survey.detector`` in air.yaml):
 
 * ``sim``: :class:`.sim_detector.SimDetector` projects configured ground-truth targets through the camera model
   with pose noise (SITL);
+* ``pipeline``: :class:`.pipeline_source.PipelineFrameSource`: detections and capture-time pose from the scout's
+  ``nidar_pipeline`` (``uav/edge``, TensorRT on the Jetson) over local UDP. This is the real-drone source;
 * ``camera``: :class:`.camera_source.CameraFrameSource` = a :class:`.camera.Camera` + a :class:`.detector.Detector`
   + ground projection. Both are stubs today (no frames, health "detector ✗"); see docs/how-to/work-on-geotagging.md;
 * ``none``: no geotagging.
@@ -18,6 +20,8 @@ from __future__ import annotations
 
 import logging
 import math
+import random
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -29,6 +33,7 @@ from ..fc.base import FcState
 from .camera import StubCamera
 from .camera_source import CameraFrameSource
 from .detector import StubDetector
+from .pipeline_source import PipelineFrameSource, bind_udp
 from .projection import CameraModel, Pose, PoseUncertainty
 from .sim_detector import DetectorModel, SimDetector, SimFrameSource, SimTarget
 from .tracker import FrameDetection, LocalTracker, Track
@@ -47,8 +52,10 @@ class FrameSource(Protocol):
 
     def __call__(self, pose: Pose) -> list[FrameDetection]: ...
 
-MAX_TRIES = 5
+MAX_TRIES = 5            # only for the "still not acknowledged" warning: reports are never given up
+STATS_EVERY_S = 10.0
 RETRY_S = 2.0
+MAX_RESENDS_PER_STEP = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,18 +80,26 @@ class _Pending:
     tries: int
 
 
-def make_frame_source(cfg: AirConfig, frame: LocalFrame, clock: Callable[[], float]) -> FrameSource | None:
+def make_frame_source(cfg: AirConfig, frame: LocalFrame, clock: Callable[[], float],
+                      unix_time: Callable[[], float] = time.time) -> FrameSource | None:
     """Build the configured frame source, or None when ``survey.detector`` is ``none``.
 
     Args:
         cfg: air.yaml; ``survey.detector`` picks the source.
-        frame: local frame for simulated targets.
+        frame: local frame for simulated targets and for the pipeline's lat/lon poses.
         clock: the agent's monotonic clock (frame-age checks of the camera source).
+        unix_time: wall clock (the pipeline stamps frames with the host's realtime clock).
     """
     s = cfg.survey
     if s.detector == "none":
         return None
     cam = CameraModel(cfg.camera)
+    if s.detector == "pipeline":
+        logger.info("detector: nidar_pipeline over UDP", extra={"listen": s.pipeline_listen})
+        return PipelineFrameSource(cam, frame, PoseUncertainty(), bind_udp(s.pipeline_listen), unix_time,
+                                   classes=s.pipeline_classes, contact_point=s.contact_point,
+                                   max_off_nadir_deg=s.max_off_nadir_deg, min_confidence=s.min_confidence,
+                                   max_age_s=s.pipeline_max_age_s, stale_s=s.pipeline_stale_s)
     if s.detector == "camera":
         # Swap the stubs for a real driver and model here (see docs/how-to/work-on-geotagging.md).
         return CameraFrameSource(StubCamera(cfg.camera), StubDetector(), cam, PoseUncertainty(), clock,
@@ -96,7 +111,14 @@ def make_frame_source(cfg: AirConfig, frame: LocalFrame, clock: Callable[[], flo
 
 class SurveyBehaviour:
     def __init__(self, cfg: AirConfig, frame: LocalFrame, source: FrameSource | None, send: ReportSink,
-                 unix_time: Callable[[], float]) -> None:
+                 unix_time: Callable[[], float], gcs_ok: Callable[[], bool] | None = None,
+                 seq_start: int | None = None) -> None:
+        """``gcs_ok``: True while the GCS is heard; reports are only re-sent then (None = always, for tests).
+
+        ``seq_start``: first report sequence number (tests). Default: random per run. The GCS drops a report whose
+        (scout, report_seq) it has seen, so a restarted rs_air counting from 1 again would have its first reports
+        acknowledged and then silently discarded as duplicates of the previous run's."""
+        self.gcs_ok = gcs_ok
         self.cfg = cfg
         self.frame = frame
         self.source = source
@@ -105,7 +127,8 @@ class SurveyBehaviour:
         self.tracker = LocalTracker()
         self._period = 1.0 / cfg.camera.detect_fps
         self._next_frame = 0.0
-        self._seq = 0
+        self._next_stats = 0.0
+        self._seq = random.SystemRandom().randrange(1, 1 << 30) if seq_start is None else seq_start
         self.pending: dict[int, _Pending] = {}
         self.frames = 0
         self.reports_sent = 0
@@ -116,9 +139,16 @@ class SurveyBehaviour:
 
     def step(self, fcs: FcState, now: float) -> None:
         self._retry(now)
-        if self.source is None or now < self._next_frame:
+        stats = getattr(self.source, "stats", None)
+        if stats is not None and now >= self._next_stats:
+            self._next_stats = now + STATS_EVERY_S   # a line for the field log: why frames are (not) projected
+            logger.info("detector stats", extra=stats())
+        if self.source is None:
             return
-        self._next_frame = now + self._period
+        if not getattr(self.source, "paced", False):   # a source that sets its own pace is asked on every tick
+            if now < self._next_frame:
+                return
+            self._next_frame = now + self._period
         if not (fcs.connected and fcs.armed and fcs.alt_m >= self.cfg.survey.min_alt_m):
             return
         pose = Pose(fcs.pos.e, fcs.pos.n, fcs.alt_m, fcs.roll_rad, fcs.pitch_rad, math.radians(fcs.heading_deg),
@@ -152,13 +182,19 @@ class SurveyBehaviour:
         self.send(r)
 
     def _retry(self, now: float) -> None:
-        for seq, p in list(self.pending.items()):
-            if now - p.sent_at < RETRY_S:
-                continue
-            if p.tries >= MAX_TRIES:
-                logger.warning("target report never acknowledged", extra={"report_seq": seq})
-                del self.pending[seq]
-                continue
+        """Re-send unacknowledged reports until the GCS acknowledges them, however long that takes.
+
+        A report is never given up: a person found while the network was down must still reach the GCS when it comes
+        back. While the GCS is not heard nothing is sent (the pending reports just wait); when it is heard again the
+        backlog goes out at most ``MAX_RESENDS_PER_STEP`` per step, oldest first, so a returning link is not flooded.
+        """
+        if not self.pending or (self.gcs_ok is not None and not self.gcs_ok()):
+            return
+        due = sorted((p for p in self.pending.values() if now - p.sent_at >= RETRY_S), key=lambda p: p.sent_at)
+        for p in due[:MAX_RESENDS_PER_STEP]:
             p.tries += 1
             p.sent_at = now
+            if p.tries in (MAX_TRIES, 10 * MAX_TRIES):
+                logger.warning("target report still not acknowledged", extra={"report_seq": p.report.report_seq,
+                                                                              "tries": p.tries, "pending": len(self.pending)})
             self.send(p.report)
